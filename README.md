@@ -96,7 +96,7 @@ make dev
 
 ## 组织权限
 
-默认 `CVS_AUTH_MODE=disabled`，以本地 owner 身份运行。生产环境设为 `token`，并通过 `CVS_AUTH_TOKENS` 配置长随机令牌、用户、组织和角色。页面在令牌模式显示访问令牌入口，并建立仅用于图片、字幕和视频加载的 HttpOnly 严格同站会话；业务写接口仍要求 Bearer Header，降低跨站请求风险。
+默认 `CVS_AUTH_MODE=disabled`，以本地 owner 身份运行。生产环境推荐设为 `oidc`，配置 `CVS_OIDC_ISSUER`、`CVS_OIDC_AUDIENCE` 和 `CVS_OIDC_JWKS_URL`；系统校验 JWT 签发方、受众、签名、有效期，并从可配置声明读取组织和角色。无法接入身份平台时也可使用 `token` 模式，通过 `CVS_AUTH_TOKENS` 配置长随机令牌、用户、组织和角色。页面会建立仅用于图片、字幕和视频加载的 HttpOnly 严格同站会话；业务写接口仍要求 Bearer Header，降低跨站请求风险。
 
 角色权限依次为：viewer 只读、editor 制作与修改、reviewer 额外拥有审批和正式渲染授权、owner 额外拥有流程模板发布管理。跨组织项目、流程模板和媒体访问均被隔离。
 
@@ -157,7 +157,8 @@ tests/            工作流测试
 
 ## 下一步
 
-1. 在现有组织隔离与 RBAC 上接入 OIDC/SSO、成员邀请和令牌轮换后台。
-2. 为现有 OpenTelemetry、日志与指标补充告警规则和仪表盘模板。
-3. 迁移到 PostgreSQL、正式迁移工具和对象存储，并补齐 CI/CD 与部署清单。
-4. 为 Manim 后端扩展动态视频和项目字体支持；当前这两类对象使用 Code Canvas。
+1. 在现有 OIDC/SSO、组织隔离与 RBAC 上增加成员邀请和服务令牌轮换后台。
+2. 为 PostgreSQL 增加正式迁移工具，并将素材与成片迁移到 S3 兼容对象存储。
+3. 为 Manim 后端扩展动态视频和项目字体支持；当前这两类对象使用 Code Canvas。
+
+生产告警规则、Prometheus 抓取配置与 Grafana 仪表盘模板位于 `deploy/observability/`。

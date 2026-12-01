@@ -7,6 +7,9 @@ import os
 from dataclasses import dataclass
 from enum import StrEnum
 
+import jwt
+from jwt import PyJWKClient
+
 
 class Role(StrEnum):
     VIEWER = "viewer"
@@ -33,11 +36,27 @@ PERMISSIONS = {
 class AuthManager:
     def __init__(self) -> None:
         self.mode = os.environ.get("CVS_AUTH_MODE", "disabled").strip().lower()
-        if self.mode not in {"disabled", "token"}:
-            raise RuntimeError("CVS_AUTH_MODE 只能是 disabled 或 token")
+        if self.mode not in {"disabled", "token", "oidc"}:
+            raise RuntimeError("CVS_AUTH_MODE 只能是 disabled、token 或 oidc")
         self._tokens = self._load_tokens() if self.mode == "token" else {}
         if self.mode == "token" and not self._tokens:
             raise RuntimeError("令牌模式需要配置 CVS_AUTH_TOKENS")
+        self.oidc_issuer = os.environ.get("CVS_OIDC_ISSUER", "").rstrip("/")
+        self.oidc_audience = os.environ.get("CVS_OIDC_AUDIENCE", "")
+        self.oidc_jwks_url = os.environ.get("CVS_OIDC_JWKS_URL", "")
+        self.oidc_shared_secret = os.environ.get("CVS_OIDC_SHARED_SECRET", "")
+        self.oidc_algorithms = [
+            value.strip() for value in os.environ.get("CVS_OIDC_ALGORITHMS", "RS256").split(",")
+            if value.strip()
+        ]
+        self.oidc_org_claim = os.environ.get("CVS_OIDC_ORG_CLAIM", "org_id")
+        self.oidc_role_claim = os.environ.get("CVS_OIDC_ROLE_CLAIM", "role")
+        self._jwks_client = PyJWKClient(self.oidc_jwks_url) if self.oidc_jwks_url else None
+        if self.mode == "oidc":
+            if not self.oidc_issuer or not self.oidc_audience:
+                raise RuntimeError("OIDC 模式需要配置 CVS_OIDC_ISSUER 与 CVS_OIDC_AUDIENCE")
+            if not self._jwks_client and not self.oidc_shared_secret:
+                raise RuntimeError("OIDC 模式需要配置 CVS_OIDC_JWKS_URL")
 
     def _load_tokens(self) -> dict[str, Principal]:
         raw = os.environ.get("CVS_AUTH_TOKENS", "{}")
@@ -61,14 +80,41 @@ class AuthManager:
             return Principal("local-user", "local", Role.OWNER)
         if not authorization or not authorization.startswith("Bearer "):
             return None
-        digest = self._digest(authorization[7:].strip())
-        for expected, principal in self._tokens.items():
-            if hmac.compare_digest(digest, expected):
-                return principal
-        return None
+        token = authorization[7:].strip()
+        if self.mode == "token":
+            digest = self._digest(token)
+            for expected, principal in self._tokens.items():
+                if hmac.compare_digest(digest, expected):
+                    return principal
+            return None
+        return self._authenticate_oidc(token)
+
+    def _authenticate_oidc(self, token: str) -> Principal | None:
+        try:
+            key = self.oidc_shared_secret
+            if self._jwks_client:
+                key = self._jwks_client.get_signing_key_from_jwt(token).key
+            claims = jwt.decode(
+                token,
+                key,
+                algorithms=self.oidc_algorithms,
+                audience=self.oidc_audience,
+                issuer=self.oidc_issuer,
+                options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+            )
+            org_id = claims.get(self.oidc_org_claim)
+            role = claims.get(self.oidc_role_claim)
+            if not isinstance(org_id, str) or not org_id or not isinstance(role, str):
+                return None
+            return Principal(subject=str(claims["sub"]), org_id=org_id, role=Role(role))
+        except (jwt.PyJWTError, ValueError, TypeError):
+            return None
 
     def status(self) -> dict:
-        return {"mode": self.mode, "authentication_required": self.mode == "token"}
+        result = {"mode": self.mode, "authentication_required": self.mode != "disabled"}
+        if self.mode == "oidc":
+            result.update({"issuer": self.oidc_issuer, "audience": self.oidc_audience})
+        return result
 
 
 def required_permission(path: str, method: str) -> str:

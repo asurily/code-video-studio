@@ -2,6 +2,10 @@ import json
 import importlib
 
 from fastapi.testclient import TestClient
+import time
+
+import jwt
+
 from app.auth import AuthManager, Role, is_allowed, required_permission
 from app.domain import ProjectCreate
 from app.repository import Repository
@@ -23,6 +27,49 @@ def test_token_authentication_and_role_permissions(monkeypatch):
     assert is_allowed(principal, "approve") is True
     assert is_allowed(principal, "admin") is False
     assert auth.authenticate("Bearer wrong-token") is None
+
+
+def test_oidc_authentication_and_claim_mapping(monkeypatch):
+    now = int(time.time())
+    monkeypatch.setenv("CVS_AUTH_MODE", "oidc")
+    monkeypatch.setenv("CVS_OIDC_ISSUER", "https://identity.example.com")
+    monkeypatch.setenv("CVS_OIDC_AUDIENCE", "code-video-studio")
+    monkeypatch.setenv("CVS_OIDC_SHARED_SECRET", "test-secret-with-sufficient-length")
+    monkeypatch.setenv("CVS_OIDC_ALGORITHMS", "HS256")
+    token = jwt.encode({
+        "iss": "https://identity.example.com",
+        "aud": "code-video-studio",
+        "sub": "user-42",
+        "org_id": "studio-a",
+        "role": "reviewer",
+        "iat": now,
+        "exp": now + 300,
+    }, "test-secret-with-sufficient-length", algorithm="HS256")
+
+    auth = AuthManager()
+    principal = auth.authenticate(f"Bearer {token}")
+
+    assert principal is not None
+    assert principal.subject == "user-42"
+    assert principal.org_id == "studio-a"
+    assert principal.role == Role.REVIEWER
+    assert auth.status()["authentication_required"] is True
+    assert auth.authenticate("Bearer invalid") is None
+
+
+def test_oidc_rejects_missing_tenant_or_invalid_role(monkeypatch):
+    now = int(time.time())
+    monkeypatch.setenv("CVS_AUTH_MODE", "oidc")
+    monkeypatch.setenv("CVS_OIDC_ISSUER", "https://identity.example.com")
+    monkeypatch.setenv("CVS_OIDC_AUDIENCE", "code-video-studio")
+    monkeypatch.setenv("CVS_OIDC_SHARED_SECRET", "test-secret-with-sufficient-length")
+    monkeypatch.setenv("CVS_OIDC_ALGORITHMS", "HS256")
+    token = jwt.encode({
+        "iss": "https://identity.example.com", "aud": "code-video-studio",
+        "sub": "user-42", "role": "superuser", "iat": now, "exp": now + 300,
+    }, "test-secret-with-sufficient-length", algorithm="HS256")
+
+    assert AuthManager().authenticate(f"Bearer {token}") is None
 
 
 def test_permission_mapping_protects_approval_and_template_publish():

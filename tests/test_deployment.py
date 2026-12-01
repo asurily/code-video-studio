@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import yaml
@@ -36,3 +37,14 @@ def test_ci_runs_tests_audit_and_container_build():
     assert "pytest -q" in test_steps
     assert "pip-audit" in test_steps
     assert "docker/build-push-action" in str(jobs["container"])
+
+
+def test_observability_templates_are_valid():
+    prometheus = yaml.safe_load((ROOT / "deploy/observability/prometheus.yml").read_text())
+    alerts = yaml.safe_load((ROOT / "deploy/observability/alerts.yml").read_text())
+    dashboard = json.loads((ROOT / "deploy/observability/grafana-dashboard.json").read_text())
+
+    assert prometheus["scrape_configs"][0]["static_configs"][0]["targets"] == ["web:8000"]
+    assert len(alerts["groups"][0]["rules"]) >= 4
+    assert dashboard["uid"] == "code-video-studio"
+    assert len(dashboard["panels"]) >= 4

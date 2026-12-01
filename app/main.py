@@ -30,7 +30,7 @@ renderer = CodeCanvasRenderer(repository, RENDERS_DIR)
 asset_service = AssetService(repository, ASSETS_DIR)
 auth = AuthManager()
 
-app = FastAPI(title="Code Video Studio", version="0.10.0")
+app = FastAPI(title="Code Video Studio", version="0.11.0")
 app.mount("/static", StaticFiles(directory=BASE_DIR / "app" / "static"), name="static")
 app.mount("/renders", StaticFiles(directory=RENDERS_DIR), name="renders")
 app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
@@ -174,7 +174,7 @@ def auth_session(request: Request):
         "org_id": current_principal(request).org_id,
         "role": current_principal(request).role,
     })
-    if auth.mode == "token":
+    if auth.mode in {"token", "oidc"}:
         response.set_cookie(
             "cvs_session", token, httponly=True, samesite="strict",
             secure=os.environ.get("CVS_COOKIE_SECURE") == "1", max_age=8 * 60 * 60,

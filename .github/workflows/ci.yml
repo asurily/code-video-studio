@@ -35,7 +35,7 @@ jobs:
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y ffmpeg pkg-config libcairo2-dev libpango1.0-dev
       - name: Install project
-        run: pip install -e '.[dev,manim,observability]' pip-audit
+        run: python -m pip install --upgrade pip && pip install -e '.[dev,manim,observability]' pip-audit
       - name: Compile Python modules
         run: python -m compileall -q app tests
       - name: Run tests

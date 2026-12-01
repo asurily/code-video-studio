@@ -1,0 +1,34 @@
+groups:
+  - name: code-video-studio
+    rules:
+      - alert: CodeVideoStudioUnavailable
+        expr: up{job="code-video-studio"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: Code Video Studio is unavailable
+          description: Prometheus has been unable to scrape the web service for two minutes.
+      - alert: CodeVideoStudioHighErrorRate
+        expr: |
+          sum(rate(code_video_studio_http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(code_video_studio_http_requests_total[5m])), 0.001) > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: HTTP 5xx rate is above 5%
+          description: The server error ratio has remained above 5% for ten minutes.
+      - alert: CodeVideoStudioHighInFlightRequests
+        expr: code_video_studio_http_requests_in_flight > 50
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Too many concurrent HTTP requests
+          description: More than 50 requests have remained in flight for five minutes.
+      - alert: CodeVideoStudioProcessRestarted
+        expr: code_video_studio_uptime_seconds < 300
+        for: 1m
+        labels: {severity: info}
+        annotations:
+          summary: Code Video Studio restarted recently
+          description: The web process uptime is below five minutes.
+
