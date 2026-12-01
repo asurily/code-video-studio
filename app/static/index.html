@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Code Video Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">C2V</span><span>Code Video Studio</span></div>
+    <span class="tag">MVP · 审批驱动</span>
+  </header>
+  <main>
+    <section class="hero">
+      <p class="eyebrow">DETERMINISTIC MOTION WORKFLOW</p>
+      <h1>把一个想法，变成<br><em>可审查的动画工程</em></h1>
+      <p>先确认目标，再确认分镜。系统只在你批准最终验收清单后，才进入正式渲染。</p>
+    </section>
+
+    <section class="workspace">
+      <aside class="panel create-panel">
+        <div class="section-title"><span>01</span><h2>创建项目</h2></div>
+        <form id="create-form">
+          <label>项目名称<input name="title" value="傅里叶级数直观解释" required></label>
+          <label>动画目标<textarea name="topic" required>用直观动画解释复杂波形如何由多个正弦波叠加而成</textarea></label>
+          <div class="grid-2">
+            <label>目标受众<input name="audience" value="高中生"></label>
+            <label>时长（秒）<input name="duration_seconds" type="number" value="60" min="15" max="600"></label>
+          </div>
+          <label>视觉风格<input name="visual_style" value="深色背景、克制、数学信息图风格"></label>
+          <label>审批策略
+            <select name="approval_mode">
+              <option value="step_by_step">逐步审批</option>
+              <option value="key_gates">关键节点审批</option>
+              <option value="auto_prep">自动准备，最终确认</option>
+            </select>
+          </label>
+          <button class="primary" type="submit">建立制作流程 <span>→</span></button>
+        </form>
+        <div class="project-list-block">
+          <p class="label">已有项目</p>
+          <div id="project-list" class="project-list"></div>
+        </div>
+      </aside>
+
+      <section class="panel flow-panel">
+        <div id="empty-state" class="empty-state">
+          <div class="orbit"><span></span></div>
+          <h2>尚未选择项目</h2>
+          <p>创建项目后，这里会展示从需求到最终授权的完整制作链路。</p>
+        </div>
+        <div id="project-view" hidden>
+          <div class="project-head">
+            <div><p class="eyebrow">ACTIVE PRODUCTION</p><h2 id="project-title"></h2></div>
+            <span id="project-status" class="status"></span>
+          </div>
+          <div id="mode-actions"></div>
+          <div id="render-panel" class="render-panel" hidden></div>
+          <div id="stage-list" class="stage-list"></div>
+          <div id="artifact-view" class="artifact-view" hidden>
+            <div class="artifact-head"><h3 id="artifact-title"></h3><button id="close-artifact" class="icon-btn">×</button></div>
+            <pre id="artifact-content"></pre>
+            <div id="artifact-actions" class="artifact-actions"></div>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
