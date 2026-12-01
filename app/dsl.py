@@ -7,7 +7,7 @@ from app.domain import ValidationIssue, ValidationReport
 
 ALLOWED_OBJECTS = {
     "text", "math_formula", "shape", "arrow", "image", "axes",
-    "function_plot", "bar_chart", "line_chart", "table", "callout",
+    "function_plot", "bar_chart", "line_chart", "table", "callout", "video", "audio",
 }
 ALLOWED_ACTIONS = {
     "create", "write", "fade_in", "fade_out", "move", "scale",
@@ -42,6 +42,32 @@ def validate_animation_spec(spec: dict[str, Any]) -> ValidationReport:
                     level="error", code="unsupported_object", message=f"不支持的对象类型：{item.get('type')}",
                     path=f"{path}.objects[{object_index}]",
                 ))
+            if item.get("type") in {"image", "video", "audio"} and not item.get("asset_id"):
+                issues.append(ValidationIssue(
+                    level="error",
+                    code="missing_asset_reference",
+                    message=f"{item.get('type')} 对象必须通过 asset_id 引用项目素材库",
+                    path=f"{path}.objects[{object_index}]",
+                ))
+            if item.get("font_asset_id") and item.get("type") not in {"text", "math_formula", "callout"}:
+                issues.append(ValidationIssue(
+                    level="error", code="invalid_font_target",
+                    message="font_asset_id 只能用于文字对象", path=f"{path}.objects[{object_index}]",
+                ))
+            if item.get("type") == "audio":
+                start_at = float(item.get("start_at", 0))
+                media_duration = float(item.get("media_duration", duration - start_at))
+                if start_at < 0 or media_duration <= 0 or start_at + media_duration > duration + .001:
+                    issues.append(ValidationIssue(
+                        level="error", code="audio_timeline_overflow",
+                        message="音频对象超出场景时间范围", path=f"{path}.objects[{object_index}]",
+                    ))
+                volume = float(item.get("volume", 1))
+                if volume < 0 or volume > 4:
+                    issues.append(ValidationIssue(
+                        level="error", code="invalid_audio_volume",
+                        message="音频音量必须在 0 到 4 之间", path=f"{path}.objects[{object_index}]",
+                    ))
 
         for action_index, action in enumerate(scene.get("timeline", [])):
             action_count += 1

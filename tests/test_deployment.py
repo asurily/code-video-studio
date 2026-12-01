@@ -1,0 +1,38 @@
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_compose_defines_separate_web_worker_and_shared_storage():
+    compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    services = compose["services"]
+
+    assert set(services) == {"postgres", "web", "worker"}
+    assert services["web"]["depends_on"]["postgres"]["condition"] == "service_healthy"
+    assert services["worker"]["command"][:3] == ["python", "-m", "app.worker"]
+    assert services["worker"]["depends_on"]["web"]["condition"] == "service_healthy"
+    assert services["web"]["volumes"] == services["worker"]["volumes"]
+    assert "studio-data" in compose["volumes"]
+    assert "postgres-data" in compose["volumes"]
+
+
+def test_dockerfile_runs_as_non_root_with_healthcheck():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "USER studio" in dockerfile
+    assert "HEALTHCHECK" in dockerfile
+    assert "/health/ready" in dockerfile
+    assert "pip install '.[manim,observability]'" in dockerfile
+
+
+def test_ci_runs_tests_audit_and_container_build():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    test_steps = "\n".join(str(step) for step in jobs["test"]["steps"])
+
+    assert "pytest -q" in test_steps
+    assert "pip-audit" in test_steps
+    assert "docker/build-push-action" in str(jobs["container"])

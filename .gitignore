@@ -2,7 +2,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+.env
+.env.*
+!.env.example
 *.egg-info/
 data/
 renders/
+assets/
 .DS_Store

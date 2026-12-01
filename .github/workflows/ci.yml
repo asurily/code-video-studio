@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: code_video_studio_test
+          POSTGRES_USER: studio
+          POSTGRES_PASSWORD: studio-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U studio -d code_video_studio_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CVS_TEST_POSTGRES_URL: postgresql://studio:studio-test@127.0.0.1:5432/code_video_studio_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg pkg-config libcairo2-dev libpango1.0-dev
+      - name: Install project
+        run: pip install -e '.[dev,manim,observability]' pip-audit
+      - name: Compile Python modules
+        run: python -m compileall -q app tests
+      - name: Run tests
+        run: pytest -q
+      - name: Audit dependencies
+        run: pip-audit --skip-editable
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: code-video-studio:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

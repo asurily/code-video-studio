@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Code Video Studio</title>
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/workbench.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">C2V</span><span>Code Video Studio</span></div>
-    <span class="tag">MVP · 审批驱动</span>
+    <div class="top-status"><div id="auth-access" class="auth-access" hidden><input id="access-token" type="password" placeholder="访问令牌"><button id="save-access-token">连接</button></div><span class="tag" id="worker-status">Worker 检测中</span><span class="tag" id="model-status">模型状态检测中</span></div>
   </header>
   <main>
     <section class="hero">
@@ -36,8 +37,41 @@
               <option value="auto_prep">自动准备，最终确认</option>
             </select>
           </label>
+          <label>制作流程
+            <select name="workflow_template" id="workflow-template">
+              <option value="explainer">知识讲解动画</option>
+              <option value="social_short">社交媒体短视频</option>
+              <option value="product_demo">产品演示视频</option>
+            </select>
+          </label>
+          <label>渲染引擎
+            <select name="render_backend" id="render-backend">
+              <option value="pillow">Code Canvas · 快速确定性</option>
+              <option value="manim">Manim · 高保真数学动画</option>
+            </select>
+          </label>
           <button class="primary" type="submit">建立制作流程 <span>→</span></button>
         </form>
+        <details class="workflow-designer">
+          <summary><span>设计自定义流程</span><small>版本化 · 可发布</small></summary>
+          <form id="workflow-designer-form">
+            <label>基于现有流程
+              <select id="workflow-source"></select>
+            </label>
+            <div class="grid-2">
+              <label>流程标识<input id="workflow-key" pattern="[a-z][a-z0-9_]{2,39}" placeholder="my_workflow" required></label>
+              <label>流程名称<input id="workflow-title" placeholder="课程动画流程" required></label>
+            </div>
+            <label>流程说明<textarea id="workflow-description" placeholder="说明适用场景与约束"></textarea></label>
+            <div class="designer-heading"><span>阶段编排</span><small>上下移动；审批门关闭后可自动流转</small></div>
+            <div id="workflow-stage-editor" class="workflow-stage-editor"></div>
+            <div class="workflow-designer-actions">
+              <button type="button" id="save-workflow-draft">保存草稿</button>
+              <button type="submit">保存并发布</button>
+            </div>
+            <p id="workflow-designer-status" class="workflow-designer-status"></p>
+          </form>
+        </details>
         <div class="project-list-block">
           <p class="label">已有项目</p>
           <div id="project-list" class="project-list"></div>
@@ -52,15 +86,35 @@
         </div>
         <div id="project-view" hidden>
           <div class="project-head">
-            <div><p class="eyebrow">ACTIVE PRODUCTION</p><h2 id="project-title"></h2></div>
-            <span id="project-status" class="status"></span>
+            <div><p class="eyebrow">ACTIVE PRODUCTION</p><h2 id="project-title"></h2><p id="workflow-name" class="workflow-name"></p></div>
+            <div class="project-badges"><span id="project-model" class="pill"></span><span id="project-status" class="status"></span></div>
           </div>
           <div id="mode-actions"></div>
+          <details class="asset-library">
+            <summary><span>项目素材库</span><small>上传、授权记录与 DSL 引用</small></summary>
+            <form id="asset-form" class="asset-form">
+              <label>素材文件<input type="file" name="file" accept="image/png,image/jpeg,image/webp,video/mp4,audio/mpeg,audio/wav,.ttf,.otf" required></label>
+              <label>授权类型<select name="license_type"><option value="owned">自有素材</option><option value="licensed">已获商业授权</option><option value="public_domain">公有领域</option><option value="cc0">CC0</option><option value="cc_by">CC BY</option><option value="unknown">待确认</option></select></label>
+              <label>来源地址<input name="source_url" type="url" placeholder="可选"></label>
+              <label>署名信息<input name="attribution" placeholder="CC BY 或第三方授权素材必填"></label>
+              <button type="submit">上传并登记</button>
+            </form>
+            <div id="asset-list" class="asset-list"></div>
+          </details>
           <div id="render-panel" class="render-panel" hidden></div>
           <div id="stage-list" class="stage-list"></div>
           <div id="artifact-view" class="artifact-view" hidden>
-            <div class="artifact-head"><h3 id="artifact-title"></h3><button id="close-artifact" class="icon-btn">×</button></div>
-            <pre id="artifact-content"></pre>
+            <div class="artifact-head"><div><h3 id="artifact-title"></h3><select id="artifact-version"></select><span id="artifact-provenance" class="artifact-provenance"></span></div><button id="close-artifact" class="icon-btn">×</button></div>
+            <div class="artifact-workbench">
+              <section class="artifact-preview"><p class="label">结构化产物</p><pre id="artifact-content"></pre><div id="keyframe-previews" class="keyframe-previews" hidden></div></section>
+              <section class="revision-panel">
+                <p class="label">阶段对话</p>
+                <div id="revision-messages" class="revision-messages"></div>
+                <label>告诉系统哪里需要调整<textarea id="revision-feedback" placeholder="例如：第二部分太抽象，请增加两个具体画面，并把节奏加快。"></textarea></label>
+                <button id="revise-artifact" class="revise-button">生成修订版本</button>
+                <p id="revision-hint" class="revision-hint"></p>
+              </section>
+            </div>
             <div id="artifact-actions" class="artifact-actions"></div>
           </div>
         </div>

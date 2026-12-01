@@ -9,14 +9,17 @@ from uuid import uuid4
 from app.domain import (
     ApprovalMode,
     Artifact,
+    ConversationMessage,
     Project,
     ProjectCreate,
     ProjectStatus,
-    STAGE_ORDER,
     Stage,
 )
 from app.dsl import validate_animation_spec
+from app.model_provider import ModelProvider, ModelProviderError, provider_from_env
 from app.repository import Repository
+from app.stage_contracts import PROMPT_VERSION, validate_stage_content
+from app.workflows import get_workflow_template
 
 
 def now_iso() -> str:
@@ -33,14 +36,21 @@ class WorkflowError(ValueError):
 
 
 class WorkflowService:
-    def __init__(self, repository: Repository):
+    def __init__(self, repository: Repository, provider: ModelProvider | None = None):
         self.repository = repository
+        self.provider = provider or provider_from_env()
 
-    def create_project(self, request: ProjectCreate) -> Project:
+    def create_project(self, request: ProjectCreate, org_id: str = "local") -> Project:
+        template = get_workflow_template(request.workflow_template, self.repository, org_id=org_id)
+        if template.key != request.workflow_template:
+            raise WorkflowError("指定的制作流程不存在或尚未发布")
+        request.workflow_template = template.key
         timestamp = now_iso()
         project = Project(
             id=str(uuid4()),
+            org_id=org_id,
             **request.model_dump(),
+            workflow_version=template.version,
             status=ProjectStatus.DRAFT,
             created_at=timestamp,
             updated_at=timestamp,
@@ -52,48 +62,127 @@ class WorkflowService:
     def get_project_bundle(self, project_id: str) -> dict[str, Any]:
         project = self._project(project_id)
         artifacts = {item.stage.value: item for item in self.repository.list_latest_artifacts(project_id)}
-        return {"project": project, "artifacts": artifacts, "next_stage": self.next_stage(project_id)}
+        return {
+            "project": project,
+            "workflow": get_workflow_template(
+                project.workflow_template, self.repository, project.workflow_version, project.org_id,
+            ).as_dict(),
+            "model": self.provider.status(),
+            "artifacts": artifacts,
+            "next_stage": self.next_stage(project_id),
+        }
+
+    def _stage_order(self, project: Project) -> list[Stage]:
+        template = get_workflow_template(
+            project.workflow_template, self.repository, project.workflow_version, project.org_id,
+        )
+        return [item.key for item in template.stages]
 
     def next_stage(self, project_id: str) -> Stage | None:
+        project = self._project(project_id)
+        stage_order = self._stage_order(project)
         artifacts = {item.stage: item for item in self.repository.list_latest_artifacts(project_id)}
-        for index, stage in enumerate(STAGE_ORDER):
+        for index, stage in enumerate(stage_order):
             artifact = artifacts.get(stage)
-            if artifact is None:
+            if artifact is None or artifact.stale:
                 if index == 0:
                     return stage
-                previous = artifacts.get(STAGE_ORDER[index - 1])
-                if previous and (previous.approved or self._can_skip_approval(self._project(project_id), STAGE_ORDER[index - 1])):
+                previous = artifacts.get(stage_order[index - 1])
+                if previous and (previous.approved or self._can_skip_approval(project, stage_order[index - 1])):
                     return stage
                 return None
-            if not artifact.approved and not self._can_skip_approval(self._project(project_id), stage):
+            if not artifact.approved and not self._can_skip_approval(project, stage):
                 return None
         return None
 
     def generate_stage(self, project_id: str, stage: Stage) -> Artifact:
         project = self._project(project_id)
         self._assert_stage_available(project, stage)
-        content = self._generate_content(project, stage)
+        fallback = self._generate_content(project, stage)
+        try:
+            content = self.provider.generate(
+                stage=stage.value,
+                project_context=self._project_context(project),
+                fallback=fallback,
+            )
+        except ModelProviderError as exc:
+            raise WorkflowError(str(exc)) from exc
+        content = self._ensure_stage_contract(project, stage, content, fallback)
+        return self._save_version(project, stage, content, "artifact.generated")
+
+    def revise_stage(self, project_id: str, stage: Stage, feedback: str, actor: str) -> Artifact:
+        project = self._project(project_id)
+        current = self.repository.latest_artifact(project_id, stage)
+        if not current:
+            raise WorkflowError("该阶段还没有可修订的产物")
+        self.repository.save_message(ConversationMessage(
+            id=str(uuid4()), project_id=project_id, stage=stage, role="user",
+            content=feedback, artifact_version=current.version, created_at=now_iso(),
+        ))
+        fallback = self._generate_content(project, stage)
+        try:
+            content = self.provider.generate(
+                stage=stage.value,
+                project_context=self._project_context(project),
+                fallback=fallback,
+                current=current.content,
+                feedback=feedback,
+            )
+        except ModelProviderError as exc:
+            raise WorkflowError(str(exc)) from exc
+        content = self._ensure_stage_contract(project, stage, content, fallback, feedback)
+        artifact = self._save_version(project, stage, content, "artifact.revised")
+        assistant_message = (
+            f"已根据反馈生成 v{artifact.version}。"
+            if self.provider.enabled
+            else f"已记录反馈并生成 v{artifact.version}；当前未连接大模型，内容仅作结构化占位。"
+        )
+        self.repository.save_message(ConversationMessage(
+            id=str(uuid4()), project_id=project_id, stage=stage, role="assistant",
+            content=assistant_message, artifact_version=artifact.version, created_at=now_iso(),
+        ))
+        return artifact
+
+    def _save_version(self, project: Project, stage: Stage, content: dict[str, Any], event: str) -> Artifact:
+        provider_status = self.provider.status()
         artifact = Artifact(
             id=str(uuid4()),
-            project_id=project_id,
+            project_id=project.id,
             stage=stage,
-            version=self.repository.next_version(project_id, stage),
+            version=self.repository.next_version(project.id, stage),
             content=content,
             content_hash=content_hash(content),
             created_at=now_iso(),
+            generator=provider_status["provider"],
+            model=provider_status.get("model"),
+            prompt_version=PROMPT_VERSION,
         )
         self.repository.save_artifact(artifact)
-        downstream = STAGE_ORDER[STAGE_ORDER.index(stage) + 1 :]
-        self.repository.invalidate_downstream(project_id, downstream)
-        status = ProjectStatus.FINAL_REVIEW_READY if stage == Stage.FINAL_REVIEW else ProjectStatus.WAITING_FOR_APPROVAL
-        self.repository.update_project_status(project_id, status, now_iso())
-        self.repository.audit(project_id, "artifact.generated", {"stage": stage, "version": artifact.version, "hash": artifact.content_hash}, now_iso())
+        stage_order = self._stage_order(project)
+        downstream = stage_order[stage_order.index(stage) + 1 :]
+        self.repository.invalidate_downstream(project.id, downstream)
+        status = (
+            ProjectStatus.FINAL_REVIEW_READY
+            if stage == Stage.FINAL_REVIEW
+            else ProjectStatus.PREPARING
+            if self._can_skip_approval(project, stage)
+            else ProjectStatus.WAITING_FOR_APPROVAL
+        )
+        self.repository.update_project_status(project.id, status, now_iso())
+        self.repository.audit(project.id, event, {
+            "stage": stage, "version": artifact.version, "hash": artifact.content_hash,
+            "provider": provider_status["provider"],
+            "model": provider_status.get("model"),
+            "prompt_version": PROMPT_VERSION,
+        }, now_iso())
         return artifact
 
     def approve(self, project_id: str, stage: Stage, artifact_hash: str, actor: str, comment: str) -> Artifact:
         artifact = self.repository.latest_artifact(project_id, stage)
         if not artifact:
             raise WorkflowError("该阶段还没有可审批的产物")
+        if artifact.stale:
+            raise WorkflowError("该阶段产物已因上游变更而过期，请重新生成")
         if artifact.content_hash != artifact_hash:
             raise WorkflowError("产物版本已变化，请刷新后重新确认")
         self.repository.approve_artifact(artifact.id, actor, comment)
@@ -111,7 +200,7 @@ class WorkflowService:
         if project.approval_mode != ApprovalMode.AUTO_PREP:
             raise WorkflowError("只有自动准备模式可以连续执行")
         generated: list[str] = []
-        for stage in STAGE_ORDER:
+        for stage in self._stage_order(project):
             if self.repository.latest_artifact(project_id, stage) is None:
                 self.generate_stage(project_id, stage)
                 generated.append(stage.value)
@@ -139,9 +228,48 @@ class WorkflowService:
         warnings = [issue for issue in report.issues if issue.level == "warning"]
         if warnings and not acknowledge_warnings:
             raise WorkflowError("存在未确认的警告")
+        self._validate_asset_references(project_id, spec.content)
+        self._validate_backend_compatibility(self._project(project_id), spec.content)
         self.repository.update_project_status(project_id, ProjectStatus.RENDER_AUTHORIZED, now_iso())
         self.repository.audit(project_id, "render.authorized", {"actor": actor, "checklist_hash": checklist_hash, "spec_hash": spec_hash}, now_iso())
         return {"authorized": True, "status": ProjectStatus.RENDER_AUTHORIZED, "message": "正式渲染已授权；渲染 Worker 将在下一阶段接入。"}
+
+    def _validate_asset_references(self, project_id: str, spec: dict[str, Any]) -> None:
+        permitted = {"owned", "licensed", "public_domain", "cc0", "cc_by"}
+        for scene in spec.get("scenes", []):
+            for item in scene.get("objects", []):
+                references: list[tuple[str, str]] = []
+                if item.get("type") in {"image", "video", "audio"}:
+                    references.append(("asset_id", str(item.get("type"))))
+                if item.get("font_asset_id"):
+                    references.append(("font_asset_id", "font"))
+                for field, expected_type in references:
+                    asset_id = item.get(field)
+                    asset = self.repository.get_asset(project_id, str(asset_id)) if asset_id else None
+                    if not asset:
+                        raise WorkflowError(f"动画引用的素材不存在：{asset_id or '未指定'}")
+                    media_category = asset.media_type.split("/", 1)[0]
+                    if expected_type == "font":
+                        valid_type = media_category == "font" or asset.media_type.startswith("application/font")
+                    else:
+                        valid_type = media_category == expected_type
+                    if not valid_type:
+                        raise WorkflowError(f"素材类型不匹配：{asset.filename} 不能用作 {expected_type}")
+                    if asset.license_type not in permitted:
+                        raise WorkflowError(f"素材尚未确认授权：{asset.filename}")
+                    if asset.license_type in {"licensed", "cc_by"} and not asset.attribution:
+                        raise WorkflowError(f"素材缺少署名信息：{asset.filename}")
+
+    @staticmethod
+    def _validate_backend_compatibility(project: Project, spec: dict[str, Any]) -> None:
+        if project.render_backend != "manim":
+            return
+        for scene in spec.get("scenes", []):
+            for item in scene.get("objects", []):
+                if item.get("type") == "video":
+                    raise WorkflowError("Manim 后端暂不支持动态视频对象，请改用 Code Canvas 渲染引擎")
+                if item.get("font_asset_id"):
+                    raise WorkflowError("Manim 后端暂不支持项目字体文件，请改用系统字体或 Code Canvas")
 
     def _project(self, project_id: str) -> Project:
         project = self.repository.get_project(project_id)
@@ -150,6 +278,12 @@ class WorkflowService:
         return project
 
     def _can_skip_approval(self, project: Project, stage: Stage) -> bool:
+        template = get_workflow_template(
+            project.workflow_template, self.repository, project.workflow_version, project.org_id,
+        )
+        definition = next(item for item in template.stages if item.key == stage)
+        if not definition.approval_gate and stage != Stage.FINAL_REVIEW:
+            return True
         if project.approval_mode == ApprovalMode.AUTO_PREP:
             return stage != Stage.FINAL_REVIEW
         if project.approval_mode == ApprovalMode.KEY_GATES:
@@ -157,18 +291,76 @@ class WorkflowService:
         return False
 
     def _assert_stage_available(self, project: Project, stage: Stage) -> None:
-        index = STAGE_ORDER.index(stage)
+        stage_order = self._stage_order(project)
+        if stage not in stage_order:
+            raise WorkflowError("当前项目流程不包含该阶段")
+        index = stage_order.index(stage)
         if index == 0:
             return
-        previous = self.repository.latest_artifact(project.id, STAGE_ORDER[index - 1])
+        previous_stage = stage_order[index - 1]
+        previous = self.repository.latest_artifact(project.id, previous_stage)
         if not previous:
-            raise WorkflowError(f"请先生成 {STAGE_ORDER[index - 1].value}")
-        if not previous.approved and not self._can_skip_approval(project, STAGE_ORDER[index - 1]):
-            raise WorkflowError(f"请先审批 {STAGE_ORDER[index - 1].value}")
+            raise WorkflowError(f"请先生成 {previous_stage.value}")
+        if previous.stale:
+            raise WorkflowError(f"请先重新生成 {previous_stage.value}")
+        if not previous.approved and not self._can_skip_approval(project, previous_stage):
+            raise WorkflowError(f"请先审批 {previous_stage.value}")
+
+    @staticmethod
+    def _project_context(project: Project) -> dict[str, Any]:
+        return {
+            "title": project.title,
+            "topic": project.topic,
+            "audience": project.audience,
+            "duration_seconds": project.duration_seconds,
+            "visual_style": project.visual_style,
+            "workflow_template": project.workflow_template,
+        }
+
+    def _ensure_stage_contract(
+        self,
+        project: Project,
+        stage: Stage,
+        content: dict[str, Any],
+        fallback: dict[str, Any],
+        original_feedback: str | None = None,
+    ) -> dict[str, Any]:
+        if stage == Stage.FINAL_REVIEW:
+            content = {
+                **content,
+                "animation_spec_hash": fallback["animation_spec_hash"],
+                "validation": fallback["validation"],
+                "authorization_required": True,
+            }
+        errors = validate_stage_content(stage, content)
+        if errors and self.provider.enabled:
+            repair_feedback = "修复以下结构错误并返回完整 JSON：" + "；".join(errors)
+            if original_feedback:
+                repair_feedback += f"。仍需满足用户原始反馈：{original_feedback}"
+            try:
+                content = self.provider.generate(
+                    stage=stage.value,
+                    project_context=self._project_context(project),
+                    fallback=fallback,
+                    current=content,
+                    feedback=repair_feedback,
+                )
+            except ModelProviderError as exc:
+                raise WorkflowError(str(exc)) from exc
+            if stage == Stage.FINAL_REVIEW:
+                content = {
+                    **content,
+                    "animation_spec_hash": fallback["animation_spec_hash"],
+                    "validation": fallback["validation"],
+                    "authorization_required": True,
+                }
+            errors = validate_stage_content(stage, content)
+        if errors:
+            raise WorkflowError("阶段产物未通过结构校验：" + "；".join(errors))
+        return content
 
     def _generate_content(self, project: Project, stage: Stage) -> dict[str, Any]:
-        # MVP uses deterministic generators. Provider adapters will replace these
-        # functions without changing the workflow or versioning contracts.
+        # These deterministic shapes are safe fallbacks and JSON contracts for LLM output.
         if stage == Stage.REQUIREMENTS:
             return {
                 "goal": project.topic,
@@ -229,7 +421,7 @@ class WorkflowService:
         if stage == Stage.FINAL_REVIEW:
             spec = self.repository.latest_artifact(project.id, Stage.ANIMATION_SPEC)
             plan = self.repository.latest_artifact(project.id, Stage.PRODUCTION_PLAN)
-            assert spec and plan
+            assert spec
             report = validate_animation_spec(spec.content)
             return {
                 "project": project.title,
@@ -238,7 +430,7 @@ class WorkflowService:
                 "duration_seconds": report.stats["duration_seconds"],
                 "scene_count": report.stats["scene_count"],
                 "output": {"resolution": "1920x1080", "fps": 30, "format": "mp4"},
-                "renderer": plan.content["renderer"],
+                "renderer": plan.content["renderer"] if plan else "code-canvas",
                 "animation_spec_hash": spec.content_hash,
                 "validation": report.model_dump(),
                 "authorization_required": True,

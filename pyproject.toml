@@ -1,6 +1,6 @@
 [project]
 name = "code-video-studio"
-version = "0.1.0"
+version = "0.10.0"
 description = "Approval-driven, code-rendered animation production system"
 requires-python = ">=3.11"
 dependencies = [
@@ -8,12 +8,23 @@ dependencies = [
   "uvicorn[standard]>=0.34,<1",
   "pydantic>=2.10,<3",
   "pillow>=11,<13",
+  "httpx>=0.28,<1",
+  "python-multipart>=0.0.18,<1",
+  "av>=15,<20",
+  "fonttools>=4.58,<5",
+  "psycopg[binary]>=3.2,<4",
 ]
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.28,<1",
   "pytest>=8.3,<9",
+]
+manim = [
+  "manim>=0.19,<0.20",
+]
+observability = [
+  "opentelemetry-sdk>=1.30,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.30,<2",
 ]
 
 [tool.pytest.ini_options]

@@ -1,6 +1,6 @@
 # Code Video Studio
 
-一个审批驱动、代码渲染的动画生产系统 MVP。
+一个可配置工作流、大模型协作、审批驱动、代码渲染的动画生产系统。
 
 当前版本已经实现：
 
@@ -11,12 +11,37 @@
 - 动画对象、动作、引用和时间轴静态校验
 - 正式渲染前的最终授权门
 - Pillow 确定性帧渲染与 FFmpeg H.264 视频编码
+- 可选 Manim 高保真后端，同一 DSL 可生成 Manim 场景并编码 MP4
+- 项目创建时固定渲染引擎，避免运行环境变化导致输出漂移
 - 后台渲染任务、实时进度、失败恢复和版本化产物
 - 页面内 MP4 播放器及下载入口
 - SQLite 持久化和审计事件
 - 可操作的 Web 控制台
+- 知识讲解、社交短视频、产品演示三类项目流程模板
+- 页面内可视化流程设计器，可增减可选阶段、调整顺序和设置审批门
+- 自定义流程草稿/发布生命周期，项目创建时锁定所用流程版本
+- 阶段级自然语言反馈、不可变版本历史和会话记录
+- OpenAI-compatible 大模型 Provider 与确定性安全回退
+- 模型 JSON 输出阶段契约、一次自动修复重试及 Provider/模型/Prompt 版本溯源
+- 上游修改后下游产物自动标记过期，禁止误批旧版本
+- 通用动画 DSL 到 Pillow/FFmpeg 的确定性编译器
+- 每幕关键帧预览，可在正式授权前检查实际画面
+- SQLite 持久化渲染队列与独立 Worker 进程
+- 原子任务领取、Worker 心跳、取消、人工重试和自动重试上限
+- 按场景时间轴生成 WebVTT 中文字幕并在播放器自动加载
+- 可配置 OpenAI-compatible TTS，逐幕生成旁白并通过 FFmpeg 混合音视频
+- 项目级素材库，支持图片、视频、音频和字体的安全上传
+- 素材 SHA-256、来源、授权类型和署名记录
+- DSL 图片对象通过 asset_id 引用，正式授权前强制执行版权检查
+- 请求级 UUID、JSON 访问日志、存活/就绪探针与 Prometheus 指标
+- 可选 Bearer Token 登录、viewer/editor/reviewer/owner 四级权限
+- 项目、自定义流程、素材与渲染结果的组织级租户隔离
+- 视频逐帧解码、音频对象定时混音和项目字体渲染
+- 音视频 FFprobe 内容探测、字体结构校验和素材类型强校验
+- OpenTelemetry 请求到队列 Worker 的跨进程 traceparent 传播
+- 非 root 生产镜像、Web/Worker Compose 编排与 GitHub Actions CI
 
-当前内容生成器使用确定性模板，傅里叶主题已经具备从审批、代码绘帧、FFmpeg 编码到页面播放的完整链路。渲染器采用可替换接口，后续可以在不改变审批、任务和播放器协议的情况下增加 Manim 后端。
+未配置模型时使用确定性生成器，保证项目仍可离线运行；配置模型后，阶段首次生成与对话修订会使用结构化 JSON 输出。正式渲染不再绑定具体主题，而是消费已校验的动画 DSL。项目可以固定使用 Code Canvas 快速确定性后端或 Manim 高保真后端，二者共用审批、队列、字幕、旁白和播放器协议。
 
 ## 启动
 
@@ -25,7 +50,84 @@ make install
 make dev
 ```
 
+需要 Manim 高保真后端时安装可选依赖（macOS 还需 Cairo/Pango 与 pkg-config）：
+
+```bash
+brew install pkg-config cairo pango
+.venv/bin/pip install -e '.[manim]'
+```
+
+另开一个终端启动独立渲染 Worker：
+
+```bash
+make worker
+```
+
+Web 进程只负责将正式渲染请求写入持久化队列，Worker 可以独立重启。页面顶部会显示 Worker 在线状态。
+
+部署平台可使用 `/health/live` 作为存活探针、`/health/ready` 作为就绪探针；Prometheus 可抓取 `/metrics`。所有 HTTP 响应带 `X-Request-ID`，访问日志使用相同 ID 关联排障。
+
+配置 `CVS_OTEL_ENDPOINT` 后，HTTP 请求 span 会把 W3C `traceparent` 写入持久化渲染任务，独立 Worker 继续同一条 trace。可用 `CVS_OTEL_SAMPLE_RATIO` 控制采样比例。
+
+容器化启动：
+
+```bash
+docker compose up --build
+```
+
+镜像以非 root 用户运行，Web 和 Worker 共享持久卷并由健康检查协调启动。GitHub Actions 会运行测试、依赖漏洞审计和生产镜像构建。
+
+本地未配置 `CVS_DATABASE_URL` 时继续使用 SQLite；生产 Compose 默认启动 PostgreSQL 17，并让 Web 与 Worker 共用 `CVS_DATABASE_URL`。PostgreSQL 队列领取使用事务级 advisory lock 与 `FOR UPDATE SKIP LOCKED`，确保多 Worker 下并发配额和任务领取保持原子性。
+
 打开 <http://127.0.0.1:8000>。
+
+## 接入大模型
+
+复制 `.env.example` 中的三个 `CVS_LLM_*` 变量到运行环境。系统兼容提供 `/chat/completions` 的 OpenAI-compatible 服务：
+
+```bash
+export CVS_LLM_BASE_URL="https://api.openai.com/v1"
+export CVS_LLM_API_KEY="your-key"
+export CVS_LLM_MODEL="your-model"
+make dev
+```
+
+密钥只从环境变量读取，不写入项目数据库或产物。页面顶部会明确显示当前是 AI 模式还是本地确定性模式。
+
+## 组织权限
+
+默认 `CVS_AUTH_MODE=disabled`，以本地 owner 身份运行。生产环境设为 `token`，并通过 `CVS_AUTH_TOKENS` 配置长随机令牌、用户、组织和角色。页面在令牌模式显示访问令牌入口，并建立仅用于图片、字幕和视频加载的 HttpOnly 严格同站会话；业务写接口仍要求 Bearer Header，降低跨站请求风险。
+
+角色权限依次为：viewer 只读、editor 制作与修改、reviewer 额外拥有审批和正式渲染授权、owner 额外拥有流程模板发布管理。跨组织项目、流程模板和媒体访问均被隔离。
+
+### 接入旁白
+
+语音服务可以复用大模型的 URL 和密钥，也可以单独配置：
+
+```bash
+export CVS_TTS_BASE_URL="https://api.openai.com/v1"
+export CVS_TTS_API_KEY="your-key"
+export CVS_TTS_MODEL="your-tts-model"
+export CVS_TTS_VOICE="alloy"
+```
+
+未配置 TTS 时渲染仍会完成，并输出 MP4 与逐幕对齐的 WebVTT 字幕；配置后会额外生成旁白音轨并混入 MP4。
+
+## 项目素材库
+
+进入项目后展开“项目素材库”，上传文件并登记自有、商业授权、公有领域、CC0 或 CC BY 等授权信息。系统会校验扩展名、MIME 类型、图片内容、大小，并保存 SHA-256。
+
+动画 DSL 中的图片对象必须使用项目内的 `asset_id`：
+
+```json
+{"id":"hero","type":"image","asset_id":"素材 UUID","region":"center"}
+```
+
+来源不明的素材可以先保存为 `unknown`，但在补全授权信息前不能通过正式渲染授权。
+
+## 自定义制作流程
+
+在创建项目区域展开“设计自定义流程”，可以从内置或已发布流程复制，调整阶段名称、说明、顺序和审批门。草稿不会出现在项目流程选择器中；发布后，新项目使用最新版本，已经创建的项目继续锁定原版本，避免生产过程被模板升级意外改变。
 
 ## 测试
 
@@ -40,6 +142,13 @@ app/
   domain.py       领域模型与状态枚举
   repository.py   SQLite 版本与审计存储
   services.py     工作流、审批和生成服务
+  workflows.py    可配置项目流程模板
+  model_provider.py  大模型 Provider 与安全回退
+  stage_contracts.py 模型阶段输出契约与修复校验
+  compiler.py     动画 DSL 确定性帧编译器
+  manim_backend.py 动画 DSL 到 Manim 场景的高保真编译与执行
+  speech.py       TTS Provider 与旁白生成
+  assets.py       素材上传、校验与授权记录
   dsl.py          动画 DSL 白名单与校验器
   main.py         FastAPI 接口
   static/         Web 控制台
@@ -48,7 +157,7 @@ tests/            工作流测试
 
 ## 下一步
 
-1. 将确定性占位生成器替换为结构化 LLM Provider。
-2. 增加 DSL 到 Manim 的第二个可信编译后端。
-3. 增加关键帧预检、低清预览和独立队列 Worker。
-4. 加入旁白、字幕及素材授权记录。
+1. 在现有组织隔离与 RBAC 上接入 OIDC/SSO、成员邀请和令牌轮换后台。
+2. 为现有 OpenTelemetry、日志与指标补充告警规则和仪表盘模板。
+3. 迁移到 PostgreSQL、正式迁移工具和对象存储，并补齐 CI/CD 与部署清单。
+4. 为 Manim 后端扩展动态视频和项目字体支持；当前这两类对象使用 Code Canvas。
