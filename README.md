@@ -165,3 +165,5 @@ tests/            工作流测试
 数据库结构由版本账本管理。应用启动会幂等升级；部署流水线也可在发布前显式执行 `python -m app.migrations upgrade`，或用 `python -m app.migrations status` 检查版本。Compose 环境可运行 `docker compose --profile tools run --rm migrate`。
 
 素材、预览、字幕和成片支持本地或 S3 兼容对象存储。设置 `CVS_STORAGE_BACKEND=s3`、`CVS_S3_BUCKET`、`CVS_S3_REGION`，使用 MinIO 时再设置 `CVS_S3_ENDPOINT`。Web 与 Worker 使用标准 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 或实例角色认证；对象保持私有，由应用鉴权后读取，不需要开放桶权限。
+
+生产迁移、PostgreSQL 备份、恢复演练、对象存储权限、扩缩容和发布门禁见 `deploy/OPERATIONS.md`。运行 `docker compose --profile tools run --rm backup` 可生成时间戳化的 PostgreSQL custom-format 备份；恢复操作刻意保持人工确认，避免误覆盖生产数据。

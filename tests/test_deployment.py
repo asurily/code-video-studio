@@ -13,14 +13,16 @@ def test_compose_defines_separate_web_worker_and_shared_storage():
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     services = compose["services"]
 
-    assert set(services) == {"postgres", "web", "worker", "migrate"}
+    assert set(services) == {"postgres", "web", "worker", "migrate", "backup"}
     assert services["web"]["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert services["worker"]["command"][:3] == ["python", "-m", "app.worker"]
     assert services["worker"]["depends_on"]["web"]["condition"] == "service_healthy"
     assert services["web"]["volumes"] == services["worker"]["volumes"]
     assert "studio-data" in compose["volumes"]
     assert "postgres-data" in compose["volumes"]
+    assert "postgres-backups" in compose["volumes"]
     assert services["migrate"]["command"] == ["python", "-m", "app.migrations", "upgrade"]
+    assert "pg_dump --format=custom" in services["backup"]["command"][-1]
 
 
 def test_dockerfile_runs_as_non_root_with_healthcheck():

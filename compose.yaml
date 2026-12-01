@@ -59,6 +59,25 @@ services:
         condition: service_healthy
     profiles: ["tools"]
 
+  backup:
+    image: postgres:17-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-code_video_studio}
+      PGUSER: ${POSTGRES_USER:-studio}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-studio-local-only}
+    command:
+      - /bin/sh
+      - -ec
+      - pg_dump --format=custom --file=/backups/code-video-studio-$$(date -u +%Y%m%dT%H%M%SZ).dump
+    volumes:
+      - postgres-backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["tools"]
+
   worker:
     build: .
     restart: unless-stopped
@@ -85,3 +104,4 @@ services:
 volumes:
   studio-data:
   postgres-data:
+  postgres-backups:
