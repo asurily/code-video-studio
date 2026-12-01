@@ -3,6 +3,8 @@ from pathlib import Path
 
 import yaml
 
+from app.repository import Repository
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -11,13 +13,14 @@ def test_compose_defines_separate_web_worker_and_shared_storage():
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     services = compose["services"]
 
-    assert set(services) == {"postgres", "web", "worker"}
+    assert set(services) == {"postgres", "web", "worker", "migrate"}
     assert services["web"]["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert services["worker"]["command"][:3] == ["python", "-m", "app.worker"]
     assert services["worker"]["depends_on"]["web"]["condition"] == "service_healthy"
     assert services["web"]["volumes"] == services["worker"]["volumes"]
     assert "studio-data" in compose["volumes"]
     assert "postgres-data" in compose["volumes"]
+    assert services["migrate"]["command"] == ["python", "-m", "app.migrations", "upgrade"]
 
 
 def test_dockerfile_runs_as_non_root_with_healthcheck():
@@ -48,3 +51,13 @@ def test_observability_templates_are_valid():
     assert len(alerts["groups"][0]["rules"]) >= 4
     assert dashboard["uid"] == "code-video-studio"
     assert len(dashboard["panels"]) >= 4
+
+
+def test_schema_migration_ledger_is_idempotent(tmp_path):
+    database = tmp_path / "migration.db"
+    first = Repository(database).migration_status()
+    second = Repository(database).migration_status()
+
+    assert first["up_to_date"] is True
+    assert first["current_version"] == Repository.SCHEMA_VERSION
+    assert second["applied"] == first["applied"]

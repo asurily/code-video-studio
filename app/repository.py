@@ -48,6 +48,8 @@ class _PostgresContext:
 
 
 class Repository:
+    SCHEMA_VERSION = 1
+
     def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
         self.is_postgres = self.db_path.startswith(("postgresql://", "postgres://"))
@@ -243,6 +245,7 @@ class Repository:
             for column, statement in render_migrations.items():
                 if column not in render_columns:
                     conn.execute(statement)
+        self._record_schema_version()
 
     def _init_postgres_schema(self) -> None:
         schema = self._schema_sql().replace(
@@ -250,6 +253,44 @@ class Repository:
         )
         with self._connect() as conn:
             conn.executescript(schema)
+        self._record_schema_version()
+
+    def _record_schema_version(self) -> None:
+        applied_at = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )"""
+            )
+            if self.is_postgres:
+                conn.execute(
+                    """INSERT INTO schema_migrations (version, name, applied_at)
+                    VALUES (?, ?, ?) ON CONFLICT (version) DO NOTHING""",
+                    (self.SCHEMA_VERSION, "baseline-v0.11", applied_at),
+                )
+            else:
+                conn.execute(
+                    """INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+                    VALUES (?, ?, ?)""",
+                    (self.SCHEMA_VERSION, "baseline-v0.11", applied_at),
+                )
+
+    def migration_status(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT version, name, applied_at FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        applied = [dict(row) for row in rows]
+        current = applied[-1]["version"] if applied else 0
+        return {
+            "current_version": current,
+            "expected_version": self.SCHEMA_VERSION,
+            "up_to_date": current == self.SCHEMA_VERSION,
+            "applied": applied,
+        }
 
     @staticmethod
     def _schema_sql() -> str:

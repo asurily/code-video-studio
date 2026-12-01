@@ -162,3 +162,5 @@ tests/            工作流测试
 3. 为 Manim 后端扩展动态视频和项目字体支持；当前这两类对象使用 Code Canvas。
 
 生产告警规则、Prometheus 抓取配置与 Grafana 仪表盘模板位于 `deploy/observability/`。
+
+数据库结构由版本账本管理。应用启动会幂等升级；部署流水线也可在发布前显式执行 `python -m app.migrations upgrade`，或用 `python -m app.migrations status` 检查版本。Compose 环境可运行 `docker compose --profile tools run --rm migrate`。

@@ -40,6 +40,20 @@ services:
       postgres:
         condition: service_healthy
 
+  migrate:
+    build: .
+    restart: "no"
+    command: ["python", "-m", "app.migrations", "upgrade"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CVS_DATABASE_URL: postgresql://${POSTGRES_USER:-studio}:${POSTGRES_PASSWORD:-studio-local-only}@postgres:5432/${POSTGRES_DB:-code_video_studio}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["tools"]
+
   worker:
     build: .
     restart: unless-stopped
