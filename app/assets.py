@@ -15,6 +15,7 @@ from fontTools.ttLib import TTFont
 from app.domain import Asset
 from app.repository import Repository
 from app.services import WorkflowError, now_iso
+from app.storage import LocalObjectStorage, ObjectStorage
 
 
 ALLOWED_EXTENSIONS = {
@@ -27,10 +28,16 @@ LICENSE_TYPES = {"owned", "licensed", "public_domain", "cc0", "cc_by", "unknown"
 
 
 class AssetService:
-    def __init__(self, repository: Repository, storage_root: Path):
+    def __init__(self, repository: Repository, storage_root: Path | ObjectStorage):
         self.repository = repository
-        self.storage_root = storage_root
-        self.storage_root.mkdir(parents=True, exist_ok=True)
+        self.storage: ObjectStorage = (
+            LocalObjectStorage(storage_root) if isinstance(storage_root, Path) else storage_root
+        )
+        if isinstance(self.storage, LocalObjectStorage):
+            self.upload_root = self.storage.root / ".uploads"
+        else:
+            self.upload_root = Path(os.environ.get("CVS_UPLOAD_TMP_DIR", "/tmp/code-video-studio-uploads"))
+        self.upload_root.mkdir(parents=True, exist_ok=True)
         self.max_bytes = int(os.environ.get("CVS_MAX_ASSET_BYTES", str(100 * 1024 * 1024)))
 
     async def upload(
@@ -55,11 +62,11 @@ class AssetService:
             raise WorkflowError("该授权类型必须填写署名信息")
 
         asset_id = str(uuid4())
-        project_dir = self.storage_root / project_id
+        project_dir = self.upload_root / project_id
         project_dir.mkdir(parents=True, exist_ok=True)
         stored_name = f"{asset_id}{extension}"
         temp_path = project_dir / f".{asset_id}.upload"
-        final_path = project_dir / stored_name
+        storage_uri: str | None = None
         digest = hashlib.sha256()
         size = 0
         try:
@@ -82,13 +89,15 @@ class AssetService:
                 self._verify_av_media(temp_path, category)
             elif category == "font":
                 self._verify_font(temp_path)
-            temp_path.replace(final_path)
+            storage_uri = self.storage.put_file(
+                temp_path, f"{project_id}/{stored_name}", upload.content_type,
+            )
             asset = Asset(
                 id=asset_id,
                 project_id=project_id,
                 filename=filename,
-                storage_path=str(final_path),
-                url=f"/assets/{project_id}/{stored_name}",
+                storage_path=storage_uri,
+                url=f"/assets/{project_id}/{asset_id}/{filename}",
                 media_type=upload.content_type or f"{category}/unknown",
                 size_bytes=size,
                 checksum="sha256:" + digest.hexdigest(),
@@ -110,10 +119,11 @@ class AssetService:
             return asset
         except Exception:
             temp_path.unlink(missing_ok=True)
-            if not self.repository.get_asset(project_id, asset_id):
-                final_path.unlink(missing_ok=True)
+            if storage_uri and not self.repository.get_asset(project_id, asset_id):
+                self.storage.delete_uri(storage_uri)
             raise
         finally:
+            temp_path.unlink(missing_ok=True)
             await upload.close()
 
     @staticmethod

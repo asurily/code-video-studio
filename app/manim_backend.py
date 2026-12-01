@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -39,11 +40,80 @@ class ManimBackend:
         lines = [
             "from manim import *",
             "import numpy as np",
+            "import av",
+            "from PIL import Image as PILImage",
+            "",
+            "_pillow_fromarray = PILImage.fromarray",
+            "def _manim_pillow13_fromarray(array, mode=None):",
+            "    if mode in {'RGB', 'RGBA'} and getattr(array, 'ndim', 0) == 2:",
+            "        array = np.repeat(array[:, :, None], 3 if mode == 'RGB' else 4, axis=2)",
+            "    if mode in {'RGB', 'RGBA'} and getattr(array, 'dtype', None) != np.uint8:",
+            "        array = array.astype(np.uint8)",
+            "    return _pillow_fromarray(array, mode=mode)",
+            "PILImage.fromarray = _manim_pillow13_fromarray",
+            "",
+            "class VideoMobject(ImageMobject):",
+            "    def __init__(self, path, loop=False, media_start=0.0, playback_rate=1.0):",
+            "        self._container = av.open(path)",
+            "        self._stream = self._container.streams.video[0]",
+            "        self._fps = float(self._stream.average_rate or 24)",
+            "        self._duration = float(self._stream.duration * self._stream.time_base) if self._stream.duration else 0.0",
+            "        self._loop = loop",
+            "        self._media_start = max(0.0, float(media_start))",
+            "        self._playback_rate = max(0.01, float(playback_rate))",
+            "        self._elapsed = 0.0",
+            "        self._iterator = iter(self._container.decode(video=0))",
+            "        self._last_index = -1",
+            "        self._last_pixels = None",
+            "        first = self._frame_for_time(self._media_start)",
+            "        super().__init__(first)",
+            "        self.add_updater(self._advance)",
+            "    def _reset(self):",
+            "        self._container.seek(0)",
+            "        self._iterator = iter(self._container.decode(video=0))",
+            "        self._last_index = -1",
+            "        self._last_pixels = None",
+            "    def _frame_for_time(self, seconds):",
+            "        if self._loop and self._duration > 0:",
+            "            seconds = seconds % self._duration",
+            "        index = max(0, int(seconds * self._fps))",
+            "        if index == self._last_index and self._last_pixels is not None:",
+            "            return self._last_pixels",
+            "        if index < self._last_index:",
+            "            self._reset()",
+            "        frame = None",
+            "        while self._last_index < index:",
+            "            try:",
+            "                frame = next(self._iterator)",
+            "                self._last_index += 1",
+            "            except StopIteration:",
+            "                if not self._loop:",
+            "                    break",
+            "                self._reset()",
+            "        if frame is None:",
+            "            try:",
+            "                frame = next(self._iterator)",
+            "                self._last_index += 1",
+            "            except StopIteration:",
+            "                self._reset()",
+            "                frame = next(self._iterator)",
+            "                self._last_index = 0",
+            "        self._last_pixels = frame.to_ndarray(format='rgba')",
+            "        return self._last_pixels",
+            "    def _advance(self, _mobject, dt):",
+            "        self._elapsed += dt",
+            "        pixels = self._frame_for_time(self._media_start + self._elapsed * self._playback_rate)",
+            "        self.pixel_array = pixels",
+            "        self.orig_alpha_pixel_array = pixels",
+            "    def close(self):",
+            "        self.clear_updaters()",
+            "        self._container.close()",
             "",
             "class GeneratedScene(Scene):",
             "    def construct(self):",
             "        self.camera.background_color = '#102720'",
         ]
+        video_variables: list[str] = []
         for scene_index, scene in enumerate(spec.get("scenes", [])):
             if scene_index:
                 lines.append("        self.play(FadeOut(*self.mobjects), run_time=0.35)")
@@ -58,7 +128,13 @@ class ManimBackend:
                 object_id = str(item.get("id", f"object_{object_index}"))
                 variable = f"obj_{scene_index}_{object_index}_{self._identifier(object_id)}"
                 variables[object_id] = variable
-                lines.append(f"        {variable} = {self._object_expression(item)}")
+                if item.get("type") == "video":
+                    video_variables.append(variable)
+                if item.get("font_asset_path") and item.get("font_family") and item.get("type") in {"text", "callout"}:
+                    lines.append(f"        with register_font({str(item['font_asset_path'])!r}):")
+                    lines.append(f"            {variable} = {self._object_expression(item)}")
+                else:
+                    lines.append(f"        {variable} = {self._object_expression(item)}")
                 lines.append(f"        {variable}.move_to({self._region(item.get('region'))})")
                 if object_id not in entry_targets:
                     lines.append(f"        self.add({variable})")
@@ -79,7 +155,9 @@ class ManimBackend:
             scene_duration = max(0.0, float(scene.get("duration", 0)))
             if scene_duration > cursor:
                 lines.append(f"        self.wait({scene_duration - cursor:.3f})")
-        if len(lines) == 6:
+        for variable in video_variables:
+            lines.append(f"        {variable}.close()")
+        if not spec.get("scenes"):
             lines.append(f"        self.add(Text({project_title!r}))")
             lines.append("        self.wait(1)")
         return "\n".join(lines) + "\n"
@@ -96,6 +174,7 @@ class ManimBackend:
     ) -> Path:
         if not self.executable:
             raise RuntimeError("已选择 Manim 后端，但当前环境未安装 manim 可执行程序")
+        job_dir.mkdir(parents=True, exist_ok=True)
         source_path = job_dir / "generated_scene.py"
         source_path.write_text(self.generate_source(project_title, spec), encoding="utf-8")
         media_dir = job_dir / "manim-media"
@@ -105,19 +184,31 @@ class ManimBackend:
             "-r", f"{width},{height}", "--fps", str(fps),
             str(source_path), "GeneratedScene",
         ]
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        while process.poll() is None:
-            if cancel_requested():
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                raise ManimRenderCancelled("用户取消了 Manim 渲染任务")
-            time.sleep(0.25)
-        stdout, stderr = process.communicate()
+        log_path = job_dir / "manim.log"
+        with log_path.open("w+", encoding="utf-8") as log:
+            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, text=True)
+            deadline = time.monotonic() + max(10, int(os.environ.get("CVS_MANIM_TIMEOUT_SECONDS", "3600")))
+            while process.poll() is None:
+                if cancel_requested():
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    raise ManimRenderCancelled("用户取消了 Manim 渲染任务")
+                if time.monotonic() >= deadline:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                    raise RuntimeError("Manim 渲染超过时间上限")
+                time.sleep(0.25)
+            log.flush()
+            log.seek(0)
+            output_log = log.read()
         if process.returncode != 0:
-            raise RuntimeError(stderr[-4000:] or stdout[-4000:] or f"Manim 退出码 {process.returncode}")
+            raise RuntimeError(output_log[-4000:] or f"Manim 退出码 {process.returncode}")
         candidates = list(media_dir.rglob("video-only.mp4"))
         if not candidates:
             raise RuntimeError("Manim 未生成预期的 MP4 文件")
@@ -132,9 +223,16 @@ class ManimBackend:
         if kind == "math_formula":
             return f"MathTex({content!r}, color={color}).scale(0.9)"
         if kind in {"text", "callout"}:
-            return f"Text({content!r}, color={color}, font_size=38)"
+            font = f", font={str(item['font_family'])!r}" if item.get("font_family") else ""
+            return f"Text({content!r}, color={color}, font_size=38{font})"
         if kind == "image" and item.get("asset_path"):
             return f"ImageMobject({str(item['asset_path'])!r}).scale_to_fit_height(4.5)"
+        if kind == "video" and item.get("asset_path"):
+            return (
+                f"VideoMobject({str(item['asset_path'])!r}, loop={bool(item.get('loop', False))!r}, "
+                f"media_start={float(item.get('media_start', 0))!r}, "
+                f"playback_rate={float(item.get('playback_rate', 1))!r}).scale_to_fit_height(4.5)"
+            )
         if kind == "arrow":
             return f"Arrow(LEFT * 1.5, RIGHT * 1.5, color={color})"
         if kind == "shape":

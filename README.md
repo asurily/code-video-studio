@@ -11,7 +11,7 @@
 - 动画对象、动作、引用和时间轴静态校验
 - 正式渲染前的最终授权门
 - Pillow 确定性帧渲染与 FFmpeg H.264 视频编码
-- 可选 Manim 高保真后端，同一 DSL 可生成 Manim 场景并编码 MP4
+- 可选 Manim 高保真后端，同一 DSL 可生成 Manim 场景、动态视频对象、项目字体并编码 MP4
 - 项目创建时固定渲染引擎，避免运行环境变化导致输出漂移
 - 后台渲染任务、实时进度、失败恢复和版本化产物
 - 页面内 MP4 播放器及下载入口
@@ -41,7 +41,7 @@
 - OpenTelemetry 请求到队列 Worker 的跨进程 traceparent 传播
 - 非 root 生产镜像、Web/Worker Compose 编排与 GitHub Actions CI
 
-未配置模型时使用确定性生成器，保证项目仍可离线运行；配置模型后，阶段首次生成与对话修订会使用结构化 JSON 输出。正式渲染不再绑定具体主题，而是消费已校验的动画 DSL。项目可以固定使用 Code Canvas 快速确定性后端或 Manim 高保真后端，二者共用审批、队列、字幕、旁白和播放器协议。
+未配置模型时使用确定性生成器，保证项目仍可离线运行；配置模型后，阶段首次生成与对话修订会使用结构化 JSON 输出。正式渲染不再绑定具体主题，而是消费已校验的动画 DSL。项目可以固定使用 Code Canvas 快速确定性后端或 Manim 高保真后端，二者共用审批、队列、字幕、旁白、动态视频、项目字体和播放器协议。Manim 子进程采用文件日志避免管道死锁，并由 `CVS_MANIM_TIMEOUT_SECONDS` 设置硬超时。
 
 ## 启动
 
@@ -98,7 +98,7 @@ make dev
 
 默认 `CVS_AUTH_MODE=disabled`，以本地 owner 身份运行。生产环境推荐设为 `oidc`，配置 `CVS_OIDC_ISSUER`、`CVS_OIDC_AUDIENCE` 和 `CVS_OIDC_JWKS_URL`；系统校验 JWT 签发方、受众、签名、有效期，并从可配置声明读取组织和角色。无法接入身份平台时也可使用 `token` 模式，通过 `CVS_AUTH_TOKENS` 配置长随机令牌、用户、组织和角色。页面会建立仅用于图片、字幕和视频加载的 HttpOnly 严格同站会话；业务写接口仍要求 Bearer Header，降低跨站请求风险。
 
-角色权限依次为：viewer 只读、editor 制作与修改、reviewer 额外拥有审批和正式渲染授权、owner 额外拥有流程模板发布管理。跨组织项目、流程模板和媒体访问均被隔离。
+角色权限依次为：viewer 只读、editor 制作与修改、reviewer 额外拥有审批和正式渲染授权、owner 额外拥有流程模板发布和组织管理。Owner 可在页面顶部“组织管理”创建邮箱绑定邀请、查看成员目录，并创建或撤销有期限的服务令牌。邀请令牌和服务令牌明文只返回一次，数据库仅保存 SHA-256 哈希；所有创建、接受和撤销动作都写入审计事件。跨组织项目、流程模板、成员和媒体访问均被隔离。
 
 ### 接入旁白
 
@@ -157,10 +157,11 @@ tests/            工作流测试
 
 ## 下一步
 
-1. 在现有 OIDC/SSO、组织隔离与 RBAC 上增加成员邀请和服务令牌轮换后台。
-2. 为 PostgreSQL 增加正式迁移工具，并将素材与成片迁移到 S3 兼容对象存储。
-3. 为 Manim 后端扩展动态视频和项目字体支持；当前这两类对象使用 Code Canvas。
+1. 接入实际生产身份平台、S3 桶、LLM 与 TTS 服务，并执行容量、故障恢复和安全渗透验收。
+2. 根据实际流量目标配置多 Worker 扩缩容、数据库备份策略和告警接收渠道。
 
 生产告警规则、Prometheus 抓取配置与 Grafana 仪表盘模板位于 `deploy/observability/`。
 
 数据库结构由版本账本管理。应用启动会幂等升级；部署流水线也可在发布前显式执行 `python -m app.migrations upgrade`，或用 `python -m app.migrations status` 检查版本。Compose 环境可运行 `docker compose --profile tools run --rm migrate`。
+
+素材、预览、字幕和成片支持本地或 S3 兼容对象存储。设置 `CVS_STORAGE_BACKEND=s3`、`CVS_S3_BUCKET`、`CVS_S3_REGION`，使用 MinIO 时再设置 `CVS_S3_ENDPOINT`。Web 与 Worker 使用标准 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 或实例角色认证；对象保持私有，由应用鉴权后读取，不需要开放桶权限。

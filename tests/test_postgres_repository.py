@@ -1,4 +1,5 @@
 import os
+import hashlib
 
 import pytest
 
@@ -16,7 +17,7 @@ def test_postgres_repository_project_artifact_and_atomic_queue(tmp_path):
     repository = Repository(POSTGRES_URL)
     with repository._connect() as conn:
         for table in (
-            "stage_messages", "assets", "audit_events", "render_jobs", "artifacts",
+            "service_tokens", "invitations", "members", "stage_messages", "assets", "audit_events", "render_jobs", "artifacts",
             "worker_heartbeats", "workflow_definitions", "projects",
         ):
             conn.execute(f"DELETE FROM {table}")
@@ -35,8 +36,20 @@ def test_postgres_repository_project_artifact_and_atomic_queue(tmp_path):
     queued = renderer.create_job(project.id)
 
     claimed = repository.claim_next_render_job("postgres-worker", "2026-01-01T00:00:00+00:00")
+    repository.create_service_token({
+        "id": "postgres-token", "org_id": "postgres-org", "name": "CI",
+        "subject": "service:postgres", "role": "viewer",
+        "token_hash": hashlib.sha256(b"postgres-secret").hexdigest(),
+        "created_by": "ci", "created_at": "2026-01-01T00:00:00+00:00",
+        "expires_at": "2099-01-01T00:00:00+00:00",
+    })
+    identity = repository.authenticate_service_token(
+        hashlib.sha256(b"postgres-secret").hexdigest(), "2026-01-01T00:00:00+00:00",
+    )
 
     assert repository.list_projects("postgres-org")[0].id == project.id
     assert claimed is not None and claimed.id == queued.id
     assert claimed.status == RenderStatus.RENDERING
     assert repository.claim_next_render_job("second-worker", "2026-01-01T00:00:01+00:00") is None
+    assert identity is not None and identity["org_id"] == "postgres-org"
+    assert repository.migration_status()["current_version"] == Repository.SCHEMA_VERSION

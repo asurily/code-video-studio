@@ -262,14 +262,8 @@ class WorkflowService:
 
     @staticmethod
     def _validate_backend_compatibility(project: Project, spec: dict[str, Any]) -> None:
-        if project.render_backend != "manim":
-            return
-        for scene in spec.get("scenes", []):
-            for item in scene.get("objects", []):
-                if item.get("type") == "video":
-                    raise WorkflowError("Manim 后端暂不支持动态视频对象，请改用 Code Canvas 渲染引擎")
-                if item.get("font_asset_id"):
-                    raise WorkflowError("Manim 后端暂不支持项目字体文件，请改用系统字体或 Code Canvas")
+        if project.render_backend not in {"manim", "pillow"}:
+            raise WorkflowError(f"不支持的渲染后端：{project.render_backend}")
 
     def _project(self, project_id: str) -> Project:
         project = self.repository.get_project(project_id)

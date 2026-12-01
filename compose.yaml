@@ -24,6 +24,11 @@ services:
       CVS_DATA_DIR: /var/lib/code-video-studio/data
       CVS_RENDERS_DIR: /var/lib/code-video-studio/renders
       CVS_ASSETS_DIR: /var/lib/code-video-studio/assets
+      CVS_STORAGE_BACKEND: ${CVS_STORAGE_BACKEND:-local}
+      CVS_S3_BUCKET: ${CVS_S3_BUCKET:-}
+      CVS_S3_REGION: ${CVS_S3_REGION:-}
+      CVS_S3_ENDPOINT: ${CVS_S3_ENDPOINT:-}
+      CVS_S3_PREFIX: ${CVS_S3_PREFIX:-code-video-studio}
       CVS_COOKIE_SECURE: ${CVS_COOKIE_SECURE:-0}
       CVS_DATABASE_URL: postgresql://${POSTGRES_USER:-studio}:${POSTGRES_PASSWORD:-studio-local-only}@postgres:5432/${POSTGRES_DB:-code_video_studio}
     ports:
@@ -65,6 +70,11 @@ services:
       CVS_DATA_DIR: /var/lib/code-video-studio/data
       CVS_RENDERS_DIR: /var/lib/code-video-studio/renders
       CVS_ASSETS_DIR: /var/lib/code-video-studio/assets
+      CVS_STORAGE_BACKEND: ${CVS_STORAGE_BACKEND:-local}
+      CVS_S3_BUCKET: ${CVS_S3_BUCKET:-}
+      CVS_S3_REGION: ${CVS_S3_REGION:-}
+      CVS_S3_ENDPOINT: ${CVS_S3_ENDPOINT:-}
+      CVS_S3_PREFIX: ${CVS_S3_PREFIX:-code-video-studio}
       CVS_DATABASE_URL: postgresql://${POSTGRES_USER:-studio}:${POSTGRES_PASSWORD:-studio-local-only}@postgres:5432/${POSTGRES_DB:-code_video_studio}
     volumes:
       - studio-data:/var/lib/code-video-studio

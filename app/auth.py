@@ -5,10 +5,15 @@ import hmac
 import json
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 import jwt
 from jwt import PyJWKClient
+
+if TYPE_CHECKING:
+    from app.repository import Repository
 
 
 class Role(StrEnum):
@@ -23,6 +28,7 @@ class Principal:
     subject: str
     org_id: str
     role: Role
+    email: str | None = None
 
 
 PERMISSIONS = {
@@ -34,7 +40,8 @@ PERMISSIONS = {
 
 
 class AuthManager:
-    def __init__(self) -> None:
+    def __init__(self, repository: Repository | None = None) -> None:
+        self.repository = repository
         self.mode = os.environ.get("CVS_AUTH_MODE", "disabled").strip().lower()
         if self.mode not in {"disabled", "token", "oidc"}:
             raise RuntimeError("CVS_AUTH_MODE 只能是 disabled、token 或 oidc")
@@ -51,6 +58,7 @@ class AuthManager:
         ]
         self.oidc_org_claim = os.environ.get("CVS_OIDC_ORG_CLAIM", "org_id")
         self.oidc_role_claim = os.environ.get("CVS_OIDC_ROLE_CLAIM", "role")
+        self.oidc_email_claim = os.environ.get("CVS_OIDC_EMAIL_CLAIM", "email")
         self._jwks_client = PyJWKClient(self.oidc_jwks_url) if self.oidc_jwks_url else None
         if self.mode == "oidc":
             if not self.oidc_issuer or not self.oidc_audience:
@@ -81,11 +89,20 @@ class AuthManager:
         if not authorization or not authorization.startswith("Bearer "):
             return None
         token = authorization[7:].strip()
+        digest = self._digest(token)
         if self.mode == "token":
-            digest = self._digest(token)
             for expected, principal in self._tokens.items():
                 if hmac.compare_digest(digest, expected):
                     return principal
+        if self.repository:
+            record = self.repository.authenticate_service_token(
+                digest, datetime.now(UTC).isoformat(),
+            )
+            if record:
+                return Principal(
+                    subject=record["subject"], org_id=record["org_id"], role=Role(record["role"]),
+                )
+        if self.mode == "token":
             return None
         return self._authenticate_oidc(token)
 
@@ -106,7 +123,11 @@ class AuthManager:
             role = claims.get(self.oidc_role_claim)
             if not isinstance(org_id, str) or not org_id or not isinstance(role, str):
                 return None
-            return Principal(subject=str(claims["sub"]), org_id=org_id, role=Role(role))
+            email = claims.get(self.oidc_email_claim)
+            return Principal(
+                subject=str(claims["sub"]), org_id=org_id, role=Role(role),
+                email=email if isinstance(email, str) else None,
+            )
         except (jwt.PyJWTError, ValueError, TypeError):
             return None
 
@@ -120,8 +141,14 @@ class AuthManager:
 def required_permission(path: str, method: str) -> str:
     if path == "/api/auth/session":
         return "read"
-    if method in {"GET", "HEAD", "OPTIONS"}:
+    if path == "/api/invitations/accept":
         return "read"
+    if method in {"GET", "HEAD", "OPTIONS"}:
+        if path.startswith("/api/admin"):
+            return "admin"
+        return "read"
+    if path.startswith("/api/admin"):
+        return "admin"
     if path.startswith("/api/workflow-templates"):
         return "admin"
     if path.endswith("/approve") or path.endswith("/render/authorize"):

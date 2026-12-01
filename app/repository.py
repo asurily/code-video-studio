@@ -48,7 +48,11 @@ class _PostgresContext:
 
 
 class Repository:
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
+    SCHEMA_MIGRATIONS = (
+        (1, "baseline-v0.11"),
+        (2, "identity-management-v0.12"),
+    )
 
     def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
@@ -182,6 +186,45 @@ class Repository:
                     published_at TEXT,
                     PRIMARY KEY(org_id, key, version)
                 );
+                CREATE TABLE IF NOT EXISTS members (
+                    org_id TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    invited_by TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(org_id, subject)
+                );
+                CREATE TABLE IF NOT EXISTS invitations (
+                    id TEXT PRIMARY KEY,
+                    org_id TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    accepted_at TEXT,
+                    accepted_by TEXT,
+                    revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_invitations_org ON invitations(org_id, created_at);
+                CREATE TABLE IF NOT EXISTS service_tokens (
+                    id TEXT PRIMARY KEY,
+                    org_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    last_used_at TEXT,
+                    revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_service_tokens_org ON service_tokens(org_id, created_at);
                 """
             )
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
@@ -265,18 +308,19 @@ class Repository:
                     applied_at TEXT NOT NULL
                 )"""
             )
-            if self.is_postgres:
-                conn.execute(
-                    """INSERT INTO schema_migrations (version, name, applied_at)
-                    VALUES (?, ?, ?) ON CONFLICT (version) DO NOTHING""",
-                    (self.SCHEMA_VERSION, "baseline-v0.11", applied_at),
-                )
-            else:
-                conn.execute(
-                    """INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
-                    VALUES (?, ?, ?)""",
-                    (self.SCHEMA_VERSION, "baseline-v0.11", applied_at),
-                )
+            for version, name in self.SCHEMA_MIGRATIONS:
+                if self.is_postgres:
+                    conn.execute(
+                        """INSERT INTO schema_migrations (version, name, applied_at)
+                        VALUES (?, ?, ?) ON CONFLICT (version) DO NOTHING""",
+                        (version, name, applied_at),
+                    )
+                else:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+                        VALUES (?, ?, ?)""",
+                        (version, name, applied_at),
+                    )
 
     def migration_status(self) -> dict[str, Any]:
         with self._connect() as conn:
@@ -344,6 +388,23 @@ class Repository:
             name TEXT NOT NULL, description TEXT NOT NULL, stages TEXT NOT NULL, status TEXT NOT NULL,
             created_at TEXT NOT NULL, published_at TEXT, PRIMARY KEY(org_id, key, version)
         );
+        CREATE TABLE IF NOT EXISTS members (
+            org_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL,
+            status TEXT NOT NULL, invited_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            PRIMARY KEY(org_id, subject)
+        );
+        CREATE TABLE IF NOT EXISTS invitations (
+            id TEXT PRIMARY KEY, org_id TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL, accepted_at TEXT, accepted_by TEXT, revoked_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_invitations_org ON invitations(org_id, created_at);
+        CREATE TABLE IF NOT EXISTS service_tokens (
+            id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, subject TEXT NOT NULL,
+            role TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_service_tokens_org ON service_tokens(org_id, created_at);
         """
 
     def create_project(self, project: Project) -> Project:
@@ -841,3 +902,126 @@ class Repository:
             )
             result = conn.execute("SELECT * FROM render_jobs WHERE id = ?", (job_id,)).fetchone()
         return self._render_job_from_row(result) if result else None
+
+    def create_invitation(self, invitation: dict[str, Any]) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO invitations
+                (id, org_id, email, role, token_hash, created_by, created_at, expires_at)
+                VALUES (:id, :org_id, :email, :role, :token_hash, :created_by, :created_at, :expires_at)""",
+                invitation,
+            )
+        return {key: value for key, value in invitation.items() if key != "token_hash"}
+
+    def list_invitations(self, org_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT id, org_id, email, role, created_by, created_at, expires_at,
+                   accepted_at, accepted_by, revoked_at
+                   FROM invitations WHERE org_id = ? ORDER BY created_at DESC""",
+                (org_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def accept_invitation(
+        self, token_hash: str, subject: str, email: str, accepted_at: str,
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM invitations WHERE token_hash = ? AND accepted_at IS NULL
+                   AND revoked_at IS NULL AND expires_at > ?""",
+                (token_hash, accepted_at),
+            ).fetchone()
+            if not row or str(row["email"]).casefold() != email.casefold():
+                return None
+            conn.execute(
+                """INSERT INTO members
+                (org_id, subject, email, role, status, invited_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+                ON CONFLICT(org_id, subject) DO UPDATE SET email = excluded.email,
+                role = excluded.role, status = 'active', updated_at = excluded.updated_at""",
+                (
+                    row["org_id"], subject, email, row["role"], row["created_by"],
+                    accepted_at, accepted_at,
+                ),
+            )
+            conn.execute(
+                "UPDATE invitations SET accepted_at = ?, accepted_by = ? WHERE id = ?",
+                (accepted_at, subject, row["id"]),
+            )
+            member = conn.execute(
+                "SELECT * FROM members WHERE org_id = ? AND subject = ?",
+                (row["org_id"], subject),
+            ).fetchone()
+        return dict(member) if member else None
+
+    def list_members(self, org_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM members WHERE org_id = ? ORDER BY created_at DESC", (org_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def upsert_member(
+        self, org_id: str, subject: str, email: str, role: str, updated_at: str,
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO members
+                (org_id, subject, email, role, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'active', ?, ?)
+                ON CONFLICT(org_id, subject) DO UPDATE SET email = excluded.email,
+                role = excluded.role, status = 'active', updated_at = excluded.updated_at""",
+                (org_id, subject, email, role, updated_at, updated_at),
+            )
+            row = conn.execute(
+                "SELECT * FROM members WHERE org_id = ? AND subject = ?", (org_id, subject),
+            ).fetchone()
+        return dict(row)
+
+    def create_service_token(self, token: dict[str, Any]) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO service_tokens
+                (id, org_id, name, subject, role, token_hash, created_by, created_at, expires_at)
+                VALUES (:id, :org_id, :name, :subject, :role, :token_hash,
+                        :created_by, :created_at, :expires_at)""",
+                token,
+            )
+        return {key: value for key, value in token.items() if key != "token_hash"}
+
+    def list_service_tokens(self, org_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT id, org_id, name, subject, role, created_by, created_at,
+                   expires_at, last_used_at, revoked_at
+                   FROM service_tokens WHERE org_id = ? ORDER BY created_at DESC""",
+                (org_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def authenticate_service_token(self, token_hash: str, used_at: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT id, subject, org_id, role FROM service_tokens
+                   WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?""",
+                (token_hash, used_at),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("UPDATE service_tokens SET last_used_at = ? WHERE id = ?", (used_at, row["id"]))
+        return dict(row)
+
+    def revoke_service_token(self, org_id: str, token_id: str, revoked_at: str) -> bool:
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM service_tokens WHERE org_id = ? AND id = ? AND revoked_at IS NULL",
+                (org_id, token_id),
+            ).fetchone()
+            if not existing:
+                return False
+            conn.execute(
+                "UPDATE service_tokens SET revoked_at = ? WHERE org_id = ? AND id = ?",
+                (revoked_at, org_id, token_id),
+            )
+        return True

@@ -10,7 +10,7 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">C2V</span><span>Code Video Studio</span></div>
-    <div class="top-status"><div id="auth-access" class="auth-access" hidden><input id="access-token" type="password" placeholder="访问令牌"><button id="save-access-token">连接</button></div><span class="tag" id="worker-status">Worker 检测中</span><span class="tag" id="model-status">模型状态检测中</span></div>
+    <div class="top-status"><button id="accept-invite" class="admin-button" hidden>接受邀请</button><button id="admin-button" class="admin-button" hidden>组织管理</button><div id="auth-access" class="auth-access" hidden><input id="access-token" type="password" placeholder="访问令牌"><button id="save-access-token">连接</button></div><span class="tag" id="worker-status">Worker 检测中</span><span class="tag" id="model-status">模型状态检测中</span></div>
   </header>
   <main>
     <section class="hero">
@@ -121,6 +121,36 @@
       </section>
     </section>
   </main>
+  <section id="admin-modal" class="admin-modal" hidden>
+    <div class="admin-dialog">
+      <div class="admin-head"><div><p class="eyebrow">ORGANIZATION CONTROL</p><h2>成员与服务令牌</h2></div><button id="close-admin" class="icon-btn">×</button></div>
+      <div class="admin-grid">
+        <section>
+          <h3>邀请成员</h3>
+          <form id="invite-form" class="admin-form">
+            <input name="email" type="email" placeholder="member@example.com" required>
+            <select name="role"><option value="viewer">查看者</option><option value="editor">编辑者</option><option value="reviewer">审核者</option><option value="owner">管理员</option></select>
+            <input name="expires_hours" type="number" value="72" min="1" max="720">
+            <button type="submit">创建邀请</button>
+          </form>
+          <div id="invite-secret" class="one-time-secret" hidden></div>
+          <div id="member-list" class="admin-list"></div>
+          <div id="invitation-list" class="admin-list"></div>
+        </section>
+        <section>
+          <h3>服务令牌</h3>
+          <form id="service-token-form" class="admin-form">
+            <input name="name" placeholder="例如：CI 渲染机器人" required>
+            <select name="role"><option value="viewer">查看者</option><option value="editor">编辑者</option><option value="reviewer">审核者</option><option value="owner">管理员</option></select>
+            <input name="expires_days" type="number" value="90" min="1" max="365">
+            <button type="submit">创建令牌</button>
+          </form>
+          <div id="token-secret" class="one-time-secret" hidden></div>
+          <div id="service-token-list" class="admin-list"></div>
+        </section>
+      </div>
+    </div>
+  </section>
   <div id="toast" class="toast"></div>
   <script src="/static/app.js"></script>
 </body>

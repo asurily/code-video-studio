@@ -1,5 +1,7 @@
 import json
 import importlib
+import hashlib
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 import time
@@ -77,6 +79,8 @@ def test_permission_mapping_protects_approval_and_template_publish():
     assert required_permission("/api/projects/p1/stages/storyboard/revise", "POST") == "write"
     assert required_permission("/api/workflow-templates/course/versions/1/publish", "POST") == "admin"
     assert required_permission("/api/projects/p1", "GET") == "read"
+    assert required_permission("/api/admin/members", "GET") == "admin"
+    assert required_permission("/api/invitations/accept", "POST") == "read"
 
 
 def test_project_repository_isolates_organization_lists(tmp_path):
@@ -132,6 +136,11 @@ def test_token_mode_enforces_api_roles_and_tenant_scope(monkeypatch, tmp_path):
     (media_dir / "preview.txt").write_text("tenant-a-media", encoding="utf-8")
     session = client.post("/api/auth/session", headers={"Authorization": "Bearer viewer-a"})
     assert session.status_code == 200
+    members = client.get(
+        "/api/admin/members", headers={"Authorization": "Bearer owner-a"},
+    )
+    assert members.status_code == 200
+    assert members.json()[0]["subject"] == "viewer-a"
     assert client.get(f"/assets/{project_id}/preview.txt").text == "tenant-a-media"
     assert client.get(
         f"/assets/{project_id}/preview.txt", headers={"Authorization": "Bearer owner-b"},
@@ -167,3 +176,58 @@ def test_token_mode_enforces_api_roles_and_tenant_scope(monkeypatch, tmp_path):
     ).json()
     assert next(item for item in templates_a if item["key"] == "shared_flow")["name"] == "组织 A 流程"
     assert next(item for item in templates_b if item["key"] == "shared_flow")["name"] == "组织 B 流程"
+
+    created_token = client.post(
+        "/api/admin/service-tokens",
+        headers={"Authorization": "Bearer owner-a"},
+        json={"name": "automation", "role": "viewer", "expires_days": 30},
+    )
+    assert created_token.status_code == 201
+    token_payload = created_token.json()
+    raw_token = token_payload["token"]
+    assert raw_token.startswith("cvs_")
+    assert "token_hash" not in token_payload
+    assert client.get(
+        "/api/projects", headers={"Authorization": f"Bearer {raw_token}"},
+    ).status_code == 200
+    assert client.post(
+        "/api/projects", headers={"Authorization": f"Bearer {raw_token}"},
+        json={"title": "拒绝", "topic": "只读服务令牌"},
+    ).status_code == 403
+    revoked = client.delete(
+        f"/api/admin/service-tokens/{token_payload['id']}",
+        headers={"Authorization": "Bearer owner-a"},
+    )
+    assert revoked.status_code == 204
+    assert client.get(
+        "/api/projects", headers={"Authorization": f"Bearer {raw_token}"},
+    ).status_code == 401
+
+
+def test_invitation_acceptance_requires_matching_email_and_is_single_use(tmp_path):
+    repository = Repository(tmp_path / "identity.db")
+    now = datetime.now(UTC)
+    raw_token = "cvi_test-token-with-enough-entropy"
+    repository.create_invitation({
+        "id": "invite-1", "org_id": "org-a", "email": "member@example.com",
+        "role": "editor", "token_hash": hashlib.sha256(raw_token.encode()).hexdigest(),
+        "created_by": "owner-a", "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=24)).isoformat(),
+    })
+
+    mismatch = repository.accept_invitation(
+        hashlib.sha256(raw_token.encode()).hexdigest(), "user-1", "other@example.com", now.isoformat(),
+    )
+    accepted = repository.accept_invitation(
+        hashlib.sha256(raw_token.encode()).hexdigest(), "user-1", "member@example.com", now.isoformat(),
+    )
+    replay = repository.accept_invitation(
+        hashlib.sha256(raw_token.encode()).hexdigest(), "user-2", "member@example.com", now.isoformat(),
+    )
+
+    assert mismatch is None
+    assert accepted is not None
+    assert accepted["org_id"] == "org-a"
+    assert accepted["role"] == "editor"
+    assert replay is None
+    assert repository.list_members("org-a")[0]["subject"] == "user-1"

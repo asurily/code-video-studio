@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import os
 import time
+import mimetypes
+import hashlib
+import secrets
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,13 +15,14 @@ from fastapi.staticfiles import StaticFiles
 
 from app.assets import AssetService
 from app.auth import AuthManager, Principal, is_allowed, required_permission
-from app.domain import AssetLicenseUpdate, ApprovalRequest, ProjectCreate, RenderAuthorization, RevisionRequest, Stage, WorkflowTemplateInput
+from app.domain import AssetLicenseUpdate, ApprovalRequest, InvitationAccept, InvitationCreate, ProjectCreate, RenderAuthorization, RevisionRequest, ServiceTokenCreate, Stage, WorkflowTemplateInput
 from app.repository import Repository
 from app.renderer import CodeCanvasRenderer
 from app.observability import log_access, metrics
 from app.services import WorkflowError, WorkflowService, now_iso
 from app.tracing import record_error, tracer, tracing_enabled
 from app.workflows import create_workflow_draft, list_workflow_templates
+from app.storage import storage_from_env
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -26,14 +31,16 @@ RENDERS_DIR = Path(os.environ.get("CVS_RENDERS_DIR", BASE_DIR / "renders"))
 ASSETS_DIR = Path(os.environ.get("CVS_ASSETS_DIR", BASE_DIR / "assets"))
 repository = Repository(os.environ.get("CVS_DATABASE_URL", str(DATA_DIR / "studio.db")))
 workflow = WorkflowService(repository)
-renderer = CodeCanvasRenderer(repository, RENDERS_DIR)
-asset_service = AssetService(repository, ASSETS_DIR)
-auth = AuthManager()
+asset_storage = storage_from_env("assets", ASSETS_DIR)
+render_storage = storage_from_env("renders", RENDERS_DIR)
+renderer = CodeCanvasRenderer(
+    repository, RENDERS_DIR, storage=render_storage, asset_storage=asset_storage,
+)
+asset_service = AssetService(repository, asset_storage)
+auth = AuthManager(repository)
 
-app = FastAPI(title="Code Video Studio", version="0.11.0")
+app = FastAPI(title="Code Video Studio", version="0.12.0")
 app.mount("/static", StaticFiles(directory=BASE_DIR / "app" / "static"), name="static")
-app.mount("/renders", StaticFiles(directory=RENDERS_DIR), name="renders")
-app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 
 
 @app.middleware("http")
@@ -122,6 +129,45 @@ def index():
     return FileResponse(BASE_DIR / "app" / "static" / "index.html")
 
 
+@app.get("/assets/{project_id}/{filename}")
+def legacy_asset_content(project_id: str, filename: str):
+    try:
+        path = asset_storage.materialize_key(f"{project_id}/{Path(filename).name}")
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="素材文件不存在") from exc
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return FileResponse(path, media_type=media_type, content_disposition_type="inline")
+
+
+@app.get("/assets/{project_id}/{asset_id}/{filename:path}")
+def asset_content(project_id: str, asset_id: str, filename: str):
+    asset = repository.get_asset(project_id, asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="素材不存在")
+    try:
+        path = asset_storage.materialize_uri(asset.storage_path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="素材文件不存在") from exc
+    return FileResponse(path, media_type=asset.media_type, filename=asset.filename, content_disposition_type="inline")
+
+
+@app.get("/renders/{project_id}/{slot}/{filename:path}")
+def render_content(project_id: str, slot: str, filename: str):
+    if slot == "previews":
+        key = f"{project_id}/previews/{filename}"
+    else:
+        job = repository.get_render_job(slot)
+        if not job or job.project_id != project_id or filename not in {"final.mp4", "subtitles.vtt"}:
+            raise HTTPException(status_code=404, detail="渲染文件不存在")
+        key = f"{project_id}/{slot}/{filename}"
+    try:
+        path = render_storage.materialize_key(key)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="渲染文件不存在") from exc
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return FileResponse(path, media_type=media_type, content_disposition_type="inline")
+
+
 @app.get("/health")
 def health():
     return {
@@ -131,6 +177,7 @@ def health():
         "renderer": renderer.backend_status(),
         "tracing": {"enabled": tracing_enabled},
         "queue": repository.queue_status(),
+        "storage": {"assets": asset_storage.backend, "renders": render_storage.backend},
     }
 
 
@@ -168,11 +215,18 @@ def auth_status():
 def auth_session(request: Request):
     authorization = request.headers.get("authorization", "")
     token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    principal = current_principal(request)
+    if not principal.subject.startswith("service:"):
+        repository.upsert_member(
+            principal.org_id, principal.subject, principal.email or principal.subject,
+            principal.role.value, now_iso(),
+        )
     response = JSONResponse({
         "authenticated": True,
-        "subject": current_principal(request).subject,
-        "org_id": current_principal(request).org_id,
-        "role": current_principal(request).role,
+        "subject": principal.subject,
+        "org_id": principal.org_id,
+        "role": principal.role,
+        "email": principal.email,
     })
     if auth.mode in {"token", "oidc"}:
         response.set_cookie(
@@ -180,6 +234,99 @@ def auth_session(request: Request):
             secure=os.environ.get("CVS_COOKIE_SECURE") == "1", max_age=8 * 60 * 60,
         )
     return response
+
+
+@app.get("/api/admin/members")
+def admin_members(request: Request):
+    return repository.list_members(current_principal(request).org_id)
+
+
+@app.get("/api/admin/invitations")
+def admin_invitations(request: Request):
+    return repository.list_invitations(current_principal(request).org_id)
+
+
+@app.post("/api/admin/invitations", status_code=201)
+def create_invitation(input: InvitationCreate, request: Request):
+    principal = current_principal(request)
+    created = datetime.now(UTC)
+    invitation_id = str(uuid4())
+    raw_token = "cvi_" + secrets.token_urlsafe(32)
+    record = repository.create_invitation({
+        "id": invitation_id,
+        "org_id": principal.org_id,
+        "email": input.email.casefold(),
+        "role": input.role,
+        "token_hash": hashlib.sha256(raw_token.encode()).hexdigest(),
+        "created_by": principal.subject,
+        "created_at": created.isoformat(),
+        "expires_at": (created + timedelta(hours=input.expires_hours)).isoformat(),
+    })
+    repository.audit(f"org:{principal.org_id}", "identity.invitation_created", {
+        "invitation_id": invitation_id, "email": input.email.casefold(), "role": input.role,
+        "actor": principal.subject,
+    }, created.isoformat())
+    return {**record, "token": raw_token}
+
+
+@app.post("/api/invitations/accept")
+def accept_invitation(input: InvitationAccept, request: Request):
+    principal = current_principal(request)
+    if not principal.email:
+        raise HTTPException(status_code=409, detail="身份令牌缺少 email 声明，无法核对邀请")
+    accepted_at = now_iso()
+    member = repository.accept_invitation(
+        hashlib.sha256(input.token.encode()).hexdigest(),
+        principal.subject,
+        principal.email,
+        accepted_at,
+    )
+    if not member:
+        raise HTTPException(status_code=409, detail="邀请无效、已过期、已使用或邮箱不匹配")
+    repository.audit(f"org:{member['org_id']}", "identity.invitation_accepted", {
+        "subject": principal.subject, "email": principal.email,
+    }, accepted_at)
+    return member
+
+
+@app.get("/api/admin/service-tokens")
+def admin_service_tokens(request: Request):
+    return repository.list_service_tokens(current_principal(request).org_id)
+
+
+@app.post("/api/admin/service-tokens", status_code=201)
+def create_service_token(input: ServiceTokenCreate, request: Request):
+    principal = current_principal(request)
+    created = datetime.now(UTC)
+    token_id = str(uuid4())
+    raw_token = "cvs_" + secrets.token_urlsafe(40)
+    record = repository.create_service_token({
+        "id": token_id,
+        "org_id": principal.org_id,
+        "name": input.name,
+        "subject": f"service:{token_id}",
+        "role": input.role,
+        "token_hash": hashlib.sha256(raw_token.encode()).hexdigest(),
+        "created_by": principal.subject,
+        "created_at": created.isoformat(),
+        "expires_at": (created + timedelta(days=input.expires_days)).isoformat(),
+    })
+    repository.audit(f"org:{principal.org_id}", "identity.service_token_created", {
+        "token_id": token_id, "name": input.name, "role": input.role,
+        "actor": principal.subject,
+    }, created.isoformat())
+    return {**record, "token": raw_token}
+
+
+@app.delete("/api/admin/service-tokens/{token_id}", status_code=204)
+def revoke_service_token(token_id: str, request: Request):
+    principal = current_principal(request)
+    revoked_at = now_iso()
+    if not repository.revoke_service_token(principal.org_id, token_id, revoked_at):
+        raise HTTPException(status_code=404, detail="服务令牌不存在或已撤销")
+    repository.audit(f"org:{principal.org_id}", "identity.service_token_revoked", {
+        "token_id": token_id, "actor": principal.subject,
+    }, revoked_at)
 
 
 @app.post("/api/workflow-templates/drafts", status_code=201)

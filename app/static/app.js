@@ -5,11 +5,12 @@ let stageVersions=[];
 let workflowTemplates=[];
 let designerStages=[];
 let lastWorkflowDraft=null;
+let sessionPrincipal=null;
 const builtinWorkflows=new Set(["explainer","social_short","product_demo"]);
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??"").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
 
-async function api(path,options={}){const token=localStorage.getItem("cvs_access_token");const headers={"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{}) ,...(options.headers||{})};const res=await fetch(path,{...options,headers});const data=await res.json();if(!res.ok)throw new Error(data.detail||"请求失败");return data}
+async function api(path,options={}){const token=localStorage.getItem("cvs_access_token");const headers={"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{}) ,...(options.headers||{})};const res=await fetch(path,{...options,headers});const data=res.status===204?null:await res.json();if(!res.ok)throw new Error(data?.detail||"请求失败");return data}
 function toast(message){const el=$("toast");el.textContent=message;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),2800)}
 
 async function bootstrap(){
@@ -18,7 +19,9 @@ async function bootstrap(){
     $("auth-access").hidden=!authStatus.authentication_required;
     $("access-token").value=localStorage.getItem("cvs_access_token")||"";
     if(authStatus.authentication_required&&!$("access-token").value){toast("请输入组织访问令牌后连接");return}
-    if(authStatus.authentication_required)await api("/api/auth/session",{method:"POST"});
+    sessionPrincipal=await api("/api/auth/session",{method:"POST"});
+    $("admin-button").hidden=sessionPrincipal.role!=="owner";
+    $("accept-invite").hidden=!sessionPrincipal.email;
     const [templates,model,queue,backends]=await Promise.all([api("/api/workflow-templates"),api("/api/model/status"),api("/api/render-queue"),api("/api/render-backends")]);
     setWorkflowTemplates(templates);
     const manimOption=$("render-backend").querySelector('option[value="manim"]');manimOption.disabled=!backends.manim.available;manimOption.textContent=backends.manim.available?"Manim · 高保真数学动画":"Manim · 当前环境不可用";
@@ -27,6 +30,21 @@ async function bootstrap(){
     $("worker-status").textContent=queue.online_worker_count?`Worker · ${queue.online_worker_count} 在线`:"Worker · 离线";
     $("worker-status").classList.toggle("model-online",queue.online_worker_count>0);
     await loadProjects();
+  }catch(error){toast(error.message)}
+}
+
+async function openAdmin(){
+  $("admin-modal").hidden=false;
+  await loadIdentityAdmin();
+}
+
+async function loadIdentityAdmin(){
+  try{
+    const [members,invitations,tokens]=await Promise.all([api("/api/admin/members"),api("/api/admin/invitations"),api("/api/admin/service-tokens")]);
+    $("member-list").innerHTML=`<h4>成员</h4>`+(members.length?members.map(item=>`<article><div><strong>${esc(item.email)}</strong><small>${esc(item.subject)}</small></div><span>${esc(item.role)} · ${esc(item.status)}</span></article>`).join(""):`<p>尚无通过邀请登记的成员。</p>`);
+    $("invitation-list").innerHTML=`<h4>邀请记录</h4>`+(invitations.length?invitations.map(item=>{const state=item.revoked_at?"已撤销":item.accepted_at?"已接受":new Date(item.expires_at)<new Date()?"已过期":"待接受";return `<article><div><strong>${esc(item.email)}</strong><small>${esc(item.created_at)}</small></div><span>${esc(item.role)} · ${state}</span></article>`}).join(""):`<p>尚未创建邀请。</p>`);
+    $("service-token-list").innerHTML=`<h4>令牌记录</h4>`+(tokens.length?tokens.map(item=>`<article><div><strong>${esc(item.name)}</strong><small>${item.last_used_at?`最近使用 ${esc(item.last_used_at)}`:"尚未使用"}</small></div><span>${esc(item.role)} · ${item.revoked_at?"已撤销":`有效至 ${esc(item.expires_at)}`}</span>${item.revoked_at?"":`<button data-revoke-token="${esc(item.id)}">撤销</button>`}</article>`).join(""):`<p>尚未创建服务令牌。</p>`);
+    document.querySelectorAll("[data-revoke-token]").forEach(button=>button.onclick=async()=>{try{await api(`/api/admin/service-tokens/${button.dataset.revokeToken}`,{method:"DELETE"});$("token-secret").hidden=true;$("token-secret").textContent="";toast("服务令牌已撤销");await loadIdentityAdmin()}catch(error){toast(error.message)}});
   }catch(error){toast(error.message)}
 }
 
@@ -213,10 +231,17 @@ function showRenderJob(job){
 }
 
 $("close-artifact").onclick=()=>$("artifact-view").hidden=true;
+$("admin-button").onclick=openAdmin;
+$("accept-invite").onclick=async()=>{const token=window.prompt("粘贴管理员发给你的邀请令牌");if(!token)return;try{const member=await api("/api/invitations/accept",{method:"POST",body:JSON.stringify({token:token.trim()})});toast(`已加入组织 ${member.org_id}，角色 ${member.role}`)}catch(error){toast(error.message)}};
+function closeAdmin(){for(const id of ["token-secret","invite-secret"]){$(id).hidden=true;$(id).textContent=""}$("admin-modal").hidden=true}
+$("close-admin").onclick=closeAdmin;
+$("admin-modal").onclick=event=>{if(event.target===$("admin-modal"))closeAdmin()};
 $("save-access-token").onclick=()=>{localStorage.setItem("cvs_access_token",$("access-token").value.trim());bootstrap()};
 $("workflow-source").onchange=event=>loadDesignerSource(event.target.value);
 $("save-workflow-draft").onclick=()=>saveWorkflow(false);
 $("workflow-designer-form").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;const label=button.textContent;button.textContent="发布中…";await saveWorkflow(true);button.disabled=false;button.textContent=label};
-$("asset-form").onsubmit=async event=>{event.preventDefault();if(!current){toast("请先选择项目");return}const button=event.submitter;button.disabled=true;button.textContent="上传校验中…";try{const response=await fetch(`/api/projects/${current.project.id}/assets`,{method:"POST",body:new FormData(event.target)});const data=await response.json();if(!response.ok)throw new Error(data.detail||"上传失败");event.target.reset();toast(`素材已登记：${data.filename}`);await loadAssets()}catch(error){toast(error.message)}finally{button.disabled=false;button.textContent="上传并登记"}};
+$("invite-form").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const form=Object.fromEntries(new FormData(event.target));form.expires_hours=Number(form.expires_hours);const result=await api("/api/admin/invitations",{method:"POST",body:JSON.stringify(form)});const box=$("invite-secret");box.hidden=false;box.innerHTML=`<strong>邀请令牌仅显示这一次</strong><code>${esc(result.token)}</code><small>发送给 ${esc(result.email)}，对方登录后通过接受邀请接口提交。</small>`;toast("邀请已创建");await loadIdentityAdmin()}catch(error){toast(error.message)}finally{button.disabled=false}};
+$("service-token-form").onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{const form=Object.fromEntries(new FormData(event.target));form.expires_days=Number(form.expires_days);const result=await api("/api/admin/service-tokens",{method:"POST",body:JSON.stringify(form)});const box=$("token-secret");box.hidden=false;box.innerHTML=`<strong>服务令牌仅显示这一次</strong><code>${esc(result.token)}</code><small>请立即复制到密钥管理系统；数据库只保存 SHA-256 哈希。</small>`;event.target.reset();toast("服务令牌已创建");await loadIdentityAdmin()}catch(error){toast(error.message)}finally{button.disabled=false}};
+$("asset-form").onsubmit=async event=>{event.preventDefault();if(!current){toast("请先选择项目");return}const button=event.submitter;button.disabled=true;button.textContent="上传校验中…";try{const token=localStorage.getItem("cvs_access_token");const response=await fetch(`/api/projects/${current.project.id}/assets`,{method:"POST",headers:token?{Authorization:`Bearer ${token}`}:{},body:new FormData(event.target)});const data=await response.json();if(!response.ok)throw new Error(data.detail||"上传失败");event.target.reset();toast(`素材已登记：${data.filename}`);await loadAssets()}catch(error){toast(error.message)}finally{button.disabled=false;button.textContent="上传并登记"}};
 $("create-form").onsubmit=async event=>{event.preventDefault();const submit=event.submitter;const original=submit.innerHTML;submit.disabled=true;submit.innerHTML="正在建立…";const form=new FormData(event.target);const body=Object.fromEntries(form);body.duration_seconds=Number(body.duration_seconds);try{const project=await api("/api/projects",{method:"POST",body:JSON.stringify(body)});toast("项目已创建并选中");await openProject(project.id)}catch(error){toast(error.message)}finally{submit.disabled=false;submit.innerHTML=original}};
 bootstrap();

@@ -132,6 +132,22 @@ class AssetLicenseUpdate(BaseModel):
     attribution: str | None = Field(default=None, max_length=500)
 
 
+class InvitationCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    role: str = Field(pattern="^(viewer|editor|reviewer|owner)$")
+    expires_hours: int = Field(default=72, ge=1, le=720)
+
+
+class InvitationAccept(BaseModel):
+    token: str = Field(min_length=20, max_length=500)
+
+
+class ServiceTokenCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    role: str = Field(pattern="^(viewer|editor|reviewer|owner)$")
+    expires_days: int = Field(default=90, ge=1, le=365)
+
+
 class WorkflowStageInput(BaseModel):
     key: Stage
     title: str = Field(min_length=1, max_length=80)

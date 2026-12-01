@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PIL import Image
+from fontTools.ttLib import TTFont, TTLibFileIsCollectionError
 
 from app.compiler import AnimationCompiler
 from app.domain import ProjectStatus, RenderJob, RenderStatus, Stage
@@ -16,6 +17,7 @@ from app.manim_backend import ManimBackend, ManimRenderCancelled
 from app.repository import Repository
 from app.services import WorkflowError, WorkflowService, now_iso
 from app.speech import SpeechProvider, speech_provider_from_env
+from app.storage import LocalObjectStorage, ObjectStorage
 from app.tracing import inject_traceparent
 
 
@@ -26,10 +28,20 @@ class RenderCancelled(RuntimeError):
 class CodeCanvasRenderer:
     """Deterministic DSL renderer backed by Pillow and FFmpeg."""
 
-    def __init__(self, repository: Repository, output_root: Path, speech_provider: SpeechProvider | None = None):
+    def __init__(
+        self,
+        repository: Repository,
+        output_root: Path,
+        speech_provider: SpeechProvider | None = None,
+        *,
+        storage: ObjectStorage | None = None,
+        asset_storage: ObjectStorage | None = None,
+    ):
         self.repository = repository
         self.output_root = output_root
         self.output_root.mkdir(parents=True, exist_ok=True)
+        self.storage = storage or LocalObjectStorage(output_root)
+        self.asset_storage = asset_storage or LocalObjectStorage(output_root)
         self.compiler = AnimationCompiler()
         self.manim_backend = ManimBackend()
         self.speech_provider = speech_provider or speech_provider_from_env()
@@ -107,7 +119,10 @@ class CodeCanvasRenderer:
             time_seconds = cursor + min(max(duration * .55, .05), max(duration - .01, .05))
             frame = self.compiler.render_frame(project.title, resolved_spec, time_seconds, width, height)
             filename = f"scene-{index + 1:02d}.png"
-            frame.save(preview_dir / filename, "PNG", optimize=True)
+            preview_path = preview_dir / filename
+            frame.save(preview_path, "PNG", optimize=True)
+            key = f"{project_id}/previews/{preview_dir.name}/{filename}"
+            self.storage.put_file(preview_path, key, "image/png")
             urls.append({
                 "scene_id": scene.get("scene_id", f"scene_{index + 1:02d}"),
                 "time_seconds": round(time_seconds, 3),
@@ -194,9 +209,15 @@ class CodeCanvasRenderer:
                 ffmpeg, video_only, output, spec, job_dir, job.id,
             )
 
+            output_uri = self.storage.put_file(
+                output, f"{project.id}/{job.id}/final.mp4", "video/mp4",
+            )
+            self.storage.put_file(
+                subtitle_path, f"{project.id}/{job.id}/subtitles.vtt", "text/vtt; charset=utf-8",
+            )
             self.repository.finish_render_job(
                 job.id, RenderStatus.COMPLETED, 100, "动画已生成",
-                now_iso(), str(output), output_url, subtitle_url, has_audio, None,
+                now_iso(), output_uri, output_url, subtitle_url, has_audio, None,
             )
             self.repository.update_project_status(project.id, ProjectStatus.DELIVERY_READY, now_iso())
             self.repository.audit(project.id, "render.completed", {
@@ -252,12 +273,34 @@ class CodeCanvasRenderer:
                 if item.get("type") in {"image", "video", "audio"} and item.get("asset_id"):
                     asset = self.repository.get_asset(project_id, str(item["asset_id"]))
                     if asset:
-                        item["asset_path"] = asset.storage_path
+                        item["asset_path"] = str(self.asset_storage.materialize_uri(asset.storage_path))
                 if item.get("font_asset_id"):
                     font_asset = self.repository.get_asset(project_id, str(item["font_asset_id"]))
                     if font_asset:
-                        item["font_asset_path"] = font_asset.storage_path
+                        font_path = self.asset_storage.materialize_uri(font_asset.storage_path)
+                        item["font_asset_path"] = str(font_path)
+                        family = self._font_family(font_path)
+                        if family:
+                            item["font_family"] = family
         return resolved
+
+    @staticmethod
+    def _font_family(path: Path) -> str | None:
+        try:
+            font = TTFont(str(path), lazy=True)
+        except TTLibFileIsCollectionError:
+            font = TTFont(str(path), lazy=True, fontNumber=0)
+        try:
+            names = font["name"].names
+            for name_id in (16, 1):
+                for record in names:
+                    if record.nameID == name_id:
+                        value = record.toUnicode().strip()
+                        if value:
+                            return value
+        finally:
+            font.close()
+        return None
 
     def _fail(self, job: RenderJob, message: str) -> None:
         result = self.repository.fail_or_requeue_render_job(job.id, message, now_iso())
