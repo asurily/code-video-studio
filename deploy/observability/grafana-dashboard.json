@@ -6,7 +6,9 @@
     {"datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"fieldConfig":{"defaults":{"unit":"reqps"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":0},"id":1,"targets":[{"expr":"sum(rate(code_video_studio_http_requests_total[5m]))","legendFormat":"requests/s","refId":"A"}],"title":"HTTP throughput","type":"timeseries"},
     {"datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"fieldConfig":{"defaults":{"unit":"percentunit","min":0,"max":1},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":0},"id":2,"targets":[{"expr":"sum(rate(code_video_studio_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(code_video_studio_http_requests_total[5m])), 0.001)","legendFormat":"5xx ratio","refId":"A"}],"title":"Server error ratio","type":"timeseries"},
     {"datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"fieldConfig":{"defaults":{"unit":"short"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":8},"id":3,"targets":[{"expr":"code_video_studio_http_requests_in_flight","legendFormat":"in flight","refId":"A"}],"title":"Requests in flight","type":"timeseries"},
-    {"datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"fieldConfig":{"defaults":{"unit":"s"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":8},"id":4,"targets":[{"expr":"code_video_studio_uptime_seconds","legendFormat":"uptime","refId":"A"}],"title":"Process uptime","type":"timeseries"}
+    {"datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"fieldConfig":{"defaults":{"unit":"s"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":8},"id":4,"targets":[{"expr":"code_video_studio_uptime_seconds","legendFormat":"uptime","refId":"A"}],"title":"Process uptime","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"fieldConfig":{"defaults":{"unit":"short","min":0},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":16},"id":5,"targets":[{"expr":"code_video_studio_workers_online","legendFormat":"online workers","refId":"A"}],"title":"Online render workers","type":"timeseries"},
+    {"datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"fieldConfig":{"defaults":{"unit":"short","min":0},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":16},"id":6,"targets":[{"expr":"code_video_studio_render_jobs","legendFormat":"{{status}}","refId":"A"}],"title":"Render queue by status","type":"timeseries"}
   ],
   "schemaVersion": 39,
   "tags": ["code-video-studio"],
@@ -14,6 +16,5 @@
   "time": {"from": "now-6h", "to": "now"},
   "title": "Code Video Studio Operations",
   "uid": "code-video-studio",
-  "version": 1
+  "version": 2
 }
-

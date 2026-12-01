@@ -31,4 +31,17 @@ groups:
         annotations:
           summary: Code Video Studio restarted recently
           description: The web process uptime is below five minutes.
-
+      - alert: CodeVideoStudioNoRenderWorker
+        expr: code_video_studio_workers_online < 1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: No render worker is online
+          description: No worker heartbeat has been observed for five minutes.
+      - alert: CodeVideoStudioRenderQueueBacklog
+        expr: code_video_studio_render_jobs{status="queued"} > 10
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: Render queue backlog is growing
+          description: More than ten renders have remained queued for ten minutes.

@@ -198,7 +198,7 @@ def readiness():
 
 @app.get("/metrics", response_class=PlainTextResponse)
 def prometheus_metrics():
-    return metrics.render_prometheus()
+    return metrics.render_prometheus(repository.queue_status())
 
 
 @app.get("/api/workflow-templates")

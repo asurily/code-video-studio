@@ -48,9 +48,9 @@ def test_observability_templates_are_valid():
     dashboard = json.loads((ROOT / "deploy/observability/grafana-dashboard.json").read_text())
 
     assert prometheus["scrape_configs"][0]["static_configs"][0]["targets"] == ["web:8000"]
-    assert len(alerts["groups"][0]["rules"]) >= 4
+    assert len(alerts["groups"][0]["rules"]) >= 6
     assert dashboard["uid"] == "code-video-studio"
-    assert len(dashboard["panels"]) >= 4
+    assert len(dashboard["panels"]) >= 6
 
 
 def test_schema_migration_ledger_is_idempotent(tmp_path):

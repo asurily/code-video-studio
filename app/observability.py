@@ -6,7 +6,7 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import DefaultDict
+from typing import Any, DefaultDict
 
 
 logger = logging.getLogger("code_video_studio.access")
@@ -42,7 +42,7 @@ class RequestMetrics:
             value.count += 1
             value.duration_seconds += duration_seconds
 
-    def render_prometheus(self) -> str:
+    def render_prometheus(self, queue_status: dict[str, Any] | None = None) -> str:
         with self._lock:
             entries = list(self._requests.items())
             in_flight = self._in_flight
@@ -69,6 +69,19 @@ class RequestMetrics:
                 f"code_video_studio_http_request_duration_seconds_sum{{{labels}}} "
                 f"{value.duration_seconds:.6f}"
             )
+        if queue_status is not None:
+            lines.extend([
+                "# HELP code_video_studio_workers_online Render workers with a recent heartbeat.",
+                "# TYPE code_video_studio_workers_online gauge",
+                f"code_video_studio_workers_online {int(queue_status.get('online_worker_count', 0))}",
+                "# HELP code_video_studio_render_jobs Render jobs by status.",
+                "# TYPE code_video_studio_render_jobs gauge",
+            ])
+            jobs = queue_status.get("jobs", {})
+            for status in ("queued", "rendering", "cancel_requested", "canceled", "completed", "failed"):
+                lines.append(
+                    f'code_video_studio_render_jobs{{status="{status}"}} {int(jobs.get(status, 0))}'
+                )
         return "\n".join(lines) + "\n"
 
 
