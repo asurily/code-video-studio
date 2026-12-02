@@ -278,7 +278,7 @@ def test_invalid_model_output_is_repaired_and_provenance_is_saved(tmp_path: Path
     assert artifact.content["goal"] == "解释梯度下降"
     assert artifact.generator == "test_provider"
     assert artifact.model == "test-model"
-    assert artifact.prompt_version == "stage-json-v1"
+    assert artifact.prompt_version == "stage-json-v2-visual"
 
 
 def authorized_project(service: WorkflowService):

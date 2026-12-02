@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+import math
 
 from app.domain import ValidationIssue, ValidationReport
 
@@ -13,6 +14,49 @@ ALLOWED_ACTIONS = {
     "create", "write", "fade_in", "fade_out", "move", "scale",
     "rotate", "transform", "highlight", "indicate", "camera_move", "wait",
 }
+
+
+def _number(value: Any, low: float, high: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and low <= value <= high
+
+
+def _drawing_errors(item: dict[str, Any], duration: float) -> list[str]:
+    errors = []
+    if "box" in item:
+        box = item["box"]
+        if (not isinstance(box, list) or len(box) != 4 or not all(_number(v, 0, 1) for v in box)
+                or box[2] <= 0 or box[3] <= 0 or box[0] + box[2] > 1.00001 or box[1] + box[3] > 1.00001):
+            errors.append("box 必须是画布内的归一化 [x,y,width,height]")
+    if item.get("type") != "function_plot":
+        return errors
+    if item.get("function", "sin") not in {"sin", "cos", "linear", "square", "fourier"}:
+        errors.append("曲线 function 仅支持 sin/cos/linear/square/fourier，不能使用公式字符串")
+    bounds = {"amplitude": (-4, 4), "frequency": (0, 50), "phase": (-1000, 1000), "terms": (1, 50)}
+    for key, (low, high) in bounds.items():
+        if key in item and not _number(item[key], low, high):
+            errors.append(f"曲线 {key} 必须为 {low} 到 {high} 的有限数值")
+    frames = item.get("keyframes", [])
+    if not isinstance(frames, list) or len(frames) > 100:
+        errors.append("曲线 keyframes 必须是至多100项的数组")
+    else:
+        previous = -1.0
+        for frame in frames:
+            if not isinstance(frame, dict) or not _number(frame.get("at"), 0, duration) or frame["at"] <= previous:
+                errors.append("曲线关键帧 at 必须在场景内且严格递增")
+                break
+            previous = frame["at"]
+            if not set(frame).issubset({"at", *bounds}):
+                errors.append("曲线关键帧只支持 amplitude/frequency/phase/terms")
+            for key, (low, high) in bounds.items():
+                if key in frame and not _number(frame[key], low, high):
+                    errors.append(f"曲线关键帧 {key} 必须为 {low} 到 {high} 的有限数值")
+    if "reveal" in item:
+        reveal = item["reveal"]
+        if (not isinstance(reveal, dict) or not _number(reveal.get("at"), 0, duration)
+                or not _number(reveal.get("duration"), .001, duration)
+                or reveal["at"] + reveal["duration"] > duration):
+            errors.append("曲线 reveal 的起点和正时长必须在场景时间内")
+    return errors
 
 
 def validate_animation_spec(spec: dict[str, Any]) -> ValidationReport:
@@ -37,6 +81,9 @@ def validate_animation_spec(spec: dict[str, Any]) -> ValidationReport:
         if len(ids) != len(set(ids)):
             issues.append(ValidationIssue(level="error", code="duplicate_object_id", message="场景内对象 ID 必须唯一", path=path))
         for object_index, item in enumerate(objects):
+            for message in _drawing_errors(item, duration):
+                issues.append(ValidationIssue(level="error", code="invalid_drawing", message=message,
+                                              path=f"{path}.objects[{object_index}]"))
             if item.get("type") not in ALLOWED_OBJECTS:
                 issues.append(ValidationIssue(
                     level="error", code="unsupported_object", message=f"不支持的对象类型：{item.get('type')}",

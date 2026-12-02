@@ -35,6 +35,7 @@ def test_manim_backend_generates_parseable_scene_from_dsl():
     assert "Text('梯度下降'" in source
     assert "MathTex('x^2'" in source
     assert ".animate.move_to(RIGHT * 4.2)" in source
+    assert "axes.plot(lambda x:" in source
 
 
 def test_manim_backend_escapes_untrusted_text_as_python_literal():

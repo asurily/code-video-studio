@@ -6,7 +6,7 @@ from app.domain import Stage
 from app.dsl import validate_animation_spec
 
 
-PROMPT_VERSION = "stage-json-v1"
+PROMPT_VERSION = "stage-json-v2-visual"
 
 
 REQUIRED_FIELDS: dict[Stage, tuple[str, ...]] = {

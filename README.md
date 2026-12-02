@@ -129,6 +129,23 @@ export CVS_TTS_VOICE="alloy"
 
 在创建项目区域展开“设计自定义流程”，可以从内置或已发布流程复制，调整阶段名称、说明、顺序和审批门。草稿不会出现在项目流程选择器中；发布后，新项目使用最新版本，已经创建的项目继续锁定原版本，避免生产过程被模板升级意外改变。
 
+## 图形动画与曲线
+
+AI 动画规格生成会接收上游分镜，将视觉描述编译为实际对象；纯文字场景会触发一次修复，仍不合格则拒绝保存。文字只用于标题、标签和公式，不应承载绘图指令。本地无模型模式提供通用图形占位，不能代替针对主题的动画设计。
+
+Pillow 后端支持归一化 `box: [x, y, width, height]` 定位；多条曲线使用相同 box 可以叠加。`function_plot` 支持 `sin/cos/linear/square/fourier`，用 `keyframes` 插值振幅、频率、相位与谐波项数，用 `reveal` 从左向右描线。例如：
+
+```json
+{
+  "id": "sum", "type": "function_plot", "function": "fourier",
+  "box": [0.1, 0.32, 0.8, 0.4], "terms": 1, "color": "#FFFFFF",
+  "keyframes": [{"at": 0, "terms": 1}, {"at": 8, "terms": 8}],
+  "reveal": {"at": 0, "duration": 2}
+}
+```
+
+`terms` 是奇次谐波的项数，例如 4 对应 1、3、5、7 次谐波；合成波按 `4/π` 归一化逼近振幅为 1 的方波。非整数项数将下一谐波逐渐加入，形成连续变化。`box/keyframes/reveal` 当前仅用于 Pillow；Manim 支持静态曲线与自身时间轴动作。
+
 ## 测试
 
 ```bash

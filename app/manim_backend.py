@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import math
 import re
 import shutil
 import subprocess
@@ -238,7 +239,26 @@ class ManimBackend:
         if kind == "shape":
             shape = str(item.get("shape", "rectangle"))
             return f"Circle(radius=1.3, color={color})" if shape == "circle" else f"RoundedRectangle(width=4, height=2, corner_radius=0.2, color={color})"
-        if kind in {"axes", "function_plot", "line_chart"}:
+        if kind == "function_plot":
+            frequency = float(item.get("frequency", 1))
+            amplitude = float(item.get("amplitude", 1))
+            phase = float(item.get("phase", 0))
+            angle = f"({frequency!r} * x + {phase!r})"
+            function = item.get("function", "sin")
+            if function == "fourier":
+                terms = float(item.get("terms", 1))
+                components = [f"{min(1.0, terms - i)!r} * np.sin({2 * i + 1} * {angle}) / {2 * i + 1}"
+                              for i in range(math.ceil(terms))]
+                expression = "(4 / np.pi) * (" + " + ".join(components) + ")"
+            elif function == "square":
+                expression = f"(1.0 if np.sin({angle}) >= 0 else -1.0)"
+            elif function == "linear":
+                expression = f"({angle} - np.pi) / np.pi"
+            else:
+                expression = f"np.{'cos' if function == 'cos' else 'sin'}({angle})"
+            axes = "Axes(x_range=[0,2*np.pi,np.pi/2], y_range=[-1.5,1.5,0.5], x_length=6, y_length=3, tips=False)"
+            return f"(lambda axes: VGroup(axes, axes.plot(lambda x: {amplitude!r} * ({expression}), color={color})) )({axes})"
+        if kind in {"axes", "line_chart"}:
             return "Axes(x_range=[-4,4,1], y_range=[-3,3,1], x_length=6, y_length=4, tips=False)"
         if kind == "bar_chart":
             values = item.get("values") or [1, 2, 3]

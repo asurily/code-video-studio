@@ -109,6 +109,9 @@ class AnimationCompiler:
             state = self._object_state(item, scene.get("timeline", []), local_time)
             effective_region = state.region or region
             rect = self._region_rect(effective_region, item_index, region_totals.get(region, 1), width, height)
+            if "box" in item:
+                x, y, w, h = item["box"]
+                rect = (int(x * width), int(y * height), int((x + w) * width), int((y + h) * height))
             self._draw_object(image, item, rect, state, fonts, local_time)
 
         narration = str(scene.get("narration", "")).strip()
@@ -207,7 +210,7 @@ class AnimationCompiler:
         elif kind == "axes":
             self._draw_axes(draw, rect)
         elif kind == "function_plot":
-            self._draw_function_plot(draw, item, rect)
+            self._draw_function_plot(draw, item, rect, local_time)
         elif kind in {"bar_chart", "line_chart"}:
             self._draw_chart(draw, item, rect, kind)
         elif kind == "table":
@@ -298,21 +301,64 @@ class AnimationCompiler:
             x = left + (right - left) * index / 8
             draw.line((x, top, x, bottom), fill="#19352c", width=1)
 
-    def _draw_function_plot(self, draw: ImageDraw.ImageDraw, item: dict[str, Any], rect: tuple[int, int, int, int]) -> None:
-        self._draw_axes(draw, rect)
+    @staticmethod
+    def _plot_parameters(item: dict[str, Any], local_time: float) -> dict[str, float]:
+        values = {key: float(item.get(key, default)) for key, default in
+                  (("frequency", 1), ("amplitude", 1), ("phase", 0), ("terms", 1))}
+        # Sparse keyframes inherit the preceding value for each parameter.
+        for key in values:
+            previous_at, previous_value = 0.0, values[key]
+            for frame in item.get("keyframes", []):
+                if key not in frame:
+                    continue
+                at, value = float(frame["at"]), float(frame[key])
+                if local_time < at:
+                    fraction = max(0.0, min(1.0, (local_time - previous_at) / max(at - previous_at, .001)))
+                    values[key] = previous_value + (value - previous_value) * fraction
+                    break
+                previous_at, previous_value = at, value
+                values[key] = value
+        return values
+
+    @staticmethod
+    def _plot_value(function: str, x: float, parameters: dict[str, float]) -> float:
+        angle = parameters["frequency"] * x + parameters["phase"]
+        if function == "fourier":
+            terms = parameters["terms"]
+            value = sum(max(0.0, min(1.0, terms - index)) * math.sin((2 * index + 1) * angle) / (2 * index + 1)
+                        for index in range(math.ceil(terms))) * 4 / math.pi
+        elif function == "square":
+            value = 1.0 if math.sin(angle) >= 0 else -1.0
+        elif function == "cos":
+            value = math.cos(angle)
+        elif function == "linear":
+            value = (angle - math.pi) / math.pi
+        else:
+            value = math.sin(angle)
+        return parameters["amplitude"] * value
+
+    def _draw_function_plot(self, draw: ImageDraw.ImageDraw, item: dict[str, Any], rect: tuple[int, int, int, int], local_time: float = 0) -> None:
+        if item.get("show_axes", True):
+            self._draw_axes(draw, rect)
         function_name = str(item.get("function", "sin"))
-        frequency = float(item.get("frequency", 1))
-        amplitude = float(item.get("amplitude", 1))
-        functions = {"sin": math.sin, "cos": math.cos, "linear": lambda x: (x - math.pi) / math.pi}
-        fn = functions.get(function_name, math.sin)
+        parameters = self._plot_parameters(item, local_time)
         left, top, right, bottom = rect
         middle = (top + bottom) / 2
         scale = (bottom - top) * .36
         points = []
-        for index in range(240):
-            x = 2 * math.pi * index / 239
-            points.append((left + (right - left) * index / 239, middle - max(-1.2, min(1.2, amplitude * fn(frequency * x))) * scale))
-        draw.line(points, fill=str(item.get("color", self.accent)), width=4, joint="curve")
+        reveal = item.get("reveal")
+        progress = max(0.0, min(1.0, (local_time - reveal["at"]) / reveal["duration"])) if reveal else 1.0
+        samples = max(240, min(1200, right - left))
+        for index in range(int((samples - 1) * progress) + 1):
+            fraction = index / (samples - 1)
+            value = self._plot_value(function_name, 2 * math.pi * fraction, parameters)
+            points.append((left + (right - left) * fraction, middle - max(-1.3, min(1.3, value)) * scale))
+        color = str(item.get("color", self.accent))
+        if len(points) >= 2:
+            draw.line(points, fill=color, width=4, joint="curve")
+            if reveal and 0 < progress < 1:
+                x, y = points[-1]
+                draw.ellipse((x - 6, y - 6, x + 6, y + 6), fill=color)
 
     def _draw_chart(self, draw: ImageDraw.ImageDraw, item: dict[str, Any], rect: tuple[int, int, int, int], kind: str) -> None:
         values = [float(value) for value in item.get("values", [2, 5, 3, 7])][:12]

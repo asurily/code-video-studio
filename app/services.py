@@ -102,7 +102,7 @@ class WorkflowService:
         try:
             content = self.provider.generate(
                 stage=stage.value,
-                project_context=self._project_context(project),
+                project_context=self._project_context(project, stage),
                 fallback=fallback,
             )
         except ModelProviderError as exc:
@@ -123,7 +123,7 @@ class WorkflowService:
         try:
             content = self.provider.generate(
                 stage=stage.value,
-                project_context=self._project_context(project),
+                project_context=self._project_context(project, stage),
                 fallback=fallback,
                 current=current.content,
                 feedback=feedback,
@@ -264,6 +264,11 @@ class WorkflowService:
     def _validate_backend_compatibility(project: Project, spec: dict[str, Any]) -> None:
         if project.render_backend not in {"manim", "pillow"}:
             raise WorkflowError(f"不支持的渲染后端：{project.render_backend}")
+        if project.render_backend == "manim":
+            for scene in spec.get("scenes", []):
+                for item in scene.get("objects", []):
+                    if any(key in item for key in ("box", "keyframes", "reveal")):
+                        raise WorkflowError("box/keyframes/reveal 当前仅支持 Pillow 后端，请使用 region 与时间轴动作")
 
     def _project(self, project_id: str) -> Project:
         project = self.repository.get_project(project_id)
@@ -300,8 +305,8 @@ class WorkflowService:
         if not previous.approved and not self._can_skip_approval(project, previous_stage):
             raise WorkflowError(f"请先审批 {previous_stage.value}")
 
-    @staticmethod
-    def _project_context(project: Project) -> dict[str, Any]:
+    def _project_context(self, project: Project, stage: Stage) -> dict[str, Any]:
+        order = self._stage_order(project)
         return {
             "title": project.title,
             "topic": project.topic,
@@ -309,6 +314,12 @@ class WorkflowService:
             "duration_seconds": project.duration_seconds,
             "visual_style": project.visual_style,
             "workflow_template": project.workflow_template,
+            "render_backend": project.render_backend,
+            "upstream_artifacts": {
+                item.stage.value: item.content
+                for item in self.repository.list_latest_artifacts(project.id)
+                if not item.stale and item.stage in order[:order.index(stage)]
+            },
         }
 
     def _ensure_stage_contract(
@@ -319,14 +330,19 @@ class WorkflowService:
         fallback: dict[str, Any],
         original_feedback: str | None = None,
     ) -> dict[str, Any]:
+        if stage == Stage.PRODUCTION_PLAN:
+            content = {**content, "renderer": project.render_backend}
         if stage == Stage.FINAL_REVIEW:
             content = {
                 **content,
+                "renderer": project.render_backend,
                 "animation_spec_hash": fallback["animation_spec_hash"],
                 "validation": fallback["validation"],
                 "authorization_required": True,
             }
         errors = validate_stage_content(stage, content)
+        if stage == Stage.ANIMATION_SPEC and self.provider.enabled:
+            errors.extend(self._visual_errors(content))
         if errors and self.provider.enabled:
             repair_feedback = "修复以下结构错误并返回完整 JSON：" + "；".join(errors)
             if original_feedback:
@@ -334,7 +350,7 @@ class WorkflowService:
             try:
                 content = self.provider.generate(
                     stage=stage.value,
-                    project_context=self._project_context(project),
+                    project_context=self._project_context(project, stage),
                     fallback=fallback,
                     current=content,
                     feedback=repair_feedback,
@@ -344,14 +360,26 @@ class WorkflowService:
             if stage == Stage.FINAL_REVIEW:
                 content = {
                     **content,
+                    "renderer": project.render_backend,
                     "animation_spec_hash": fallback["animation_spec_hash"],
                     "validation": fallback["validation"],
                     "authorization_required": True,
                 }
             errors = validate_stage_content(stage, content)
+            if stage == Stage.ANIMATION_SPEC and self.provider.enabled:
+                errors.extend(self._visual_errors(content))
         if errors:
             raise WorkflowError("阶段产物未通过结构校验：" + "；".join(errors))
         return content
+
+    @staticmethod
+    def _visual_errors(content: dict[str, Any]) -> list[str]:
+        return [
+            f"场景 {scene.get('scene_id', index)} 只有文字；请将分镜视觉描述编译为实际图形对象与时间轴，不要把绘图指令放进 text/callout.content"
+            for index, scene in enumerate(content.get("scenes", []), 1)
+            if not any(item.get("type") not in {"text", "callout", "math_formula", "audio"}
+                       for item in scene.get("objects", []))
+        ]
 
     def _generate_content(self, project: Project, stage: Stage) -> dict[str, Any]:
         # These deterministic shapes are safe fallbacks and JSON contracts for LLM output.
@@ -384,7 +412,7 @@ class WorkflowService:
             }
         if stage == Stage.PRODUCTION_PLAN:
             return {
-                "renderer": "manim-community",
+                "renderer": project.render_backend,
                 "voiceover": {"enabled": False, "language": "zh-CN"},
                 "components": ["text", "shape", "arrow", "callout"],
                 "render_profiles": {"preview": "480p15", "final": "1080p30"},
@@ -403,11 +431,15 @@ class WorkflowService:
                     "layout": "centered",
                     "objects": [
                         {"id": title_id, "type": "text", "content": scene["purpose"], "region": "top"},
-                        {"id": body_id, "type": "callout", "content": scene["visual"], "region": "center"},
+                        {"id": body_id, "type": "shape", "shape": "circle", "region": "left", "color": "#4DD0E1"},
+                        {"id": f"relation_{index}", "type": "arrow", "region": "center", "direction": "right"},
+                        {"id": f"result_{index}", "type": "shape", "shape": "rounded_rectangle", "region": "right", "color": "#FFB74D"},
                     ],
                     "timeline": [
                         {"at": 0, "action": "write", "target": title_id, "duration": 1.0},
                         {"at": 1.0, "action": "fade_in", "target": body_id, "duration": 1.0},
+                        {"at": 2.0, "action": "create", "target": f"relation_{index}", "duration": 1.0},
+                        {"at": 3.0, "action": "create", "target": f"result_{index}", "duration": 1.0},
                     ],
                     "narration": scene["narration"],
                 })
@@ -424,7 +456,7 @@ class WorkflowService:
                 "duration_seconds": report.stats["duration_seconds"],
                 "scene_count": report.stats["scene_count"],
                 "output": {"resolution": "1920x1080", "fps": 30, "format": "mp4"},
-                "renderer": plan.content["renderer"] if plan else "code-canvas",
+                "renderer": project.render_backend,
                 "animation_spec_hash": spec.content_hash,
                 "validation": report.model_dump(),
                 "authorization_required": True,

@@ -104,6 +104,32 @@ class OpenAICompatibleProvider:
             "current": current,
             "user_feedback": feedback,
         }
+        if stage == "animation_spec":
+            prompt["animation_contract"] = {
+                "rules": [
+                    "你是动画编译器，将已批准分镜编译为真正可绘制的对象，禁止将分镜 visual 原文放入文字卡片。",
+                    "每幕必须有实际图形，文字只作简短标题、图例或公式。总时长等于项目时长。",
+                    "只能使用下面定义的字段；不支持任意公式字符串、代码或自然语言绘图命令。",
+                    "Pillow 的 move/scale/rotate/transform 不支持连续动画；曲线用 keyframes 做参数动画，reveal 做描线。",
+                ],
+                "object_types": ["text", "callout", "shape", "arrow", "axes", "function_plot", "bar_chart", "line_chart", "table"],
+                "layout": "region: top/center/bottom/left/right；Pillow 可用 box:[x,y,w,h]（0到1的画布比例）覆盖布局。多条曲线放同一 box 才能叠加。避免文字与绘图区重叠。",
+                "function_plot": {
+                    "function": "sin/cos/linear/square/fourier（square/fourier 仅 Pillow）",
+                    "frequency": "数值，默认1", "amplitude": "数值，默认1", "phase": "弧度，默认0",
+                    "terms": "fourier 的奇次谐波项数，1到50，例如4代表1/3/5/7次谐波；按4/pi归一化为±1方波",
+                    "color": "#RRGGBB", "show_axes": "布尔值，叠加曲线仅第一条画坐标轴",
+                    "keyframes": "仅Pillow；[{at:秒,frequency:数值,amplitude:数值,phase:数值,terms:数值}]；按时间线性插值，可连续变形",
+                    "reveal": "仅Pillow；{at:秒,duration:秒}；曲线从左向右描绘，带移动端点",
+                },
+                "shape": "shape:circle/ellipse/triangle/rounded_rectangle；fill/color 为颜色",
+                "chart": "values:数值数组；table 使用 rows:二维数组",
+                "timeline": "[{at:秒,action:create/write/fade_in/fade_out/highlight/indicate,target:对象id,duration:秒}]",
+                "example": {"id": "wave", "type": "function_plot", "function": "fourier", "terms": 1,
+                            "box": [.10, .32, .80, .40], "color": "#FFFFFF",
+                            "keyframes": [{"at": 0, "terms": 1}, {"at": 8, "terms": 8}],
+                            "reveal": {"at": 0, "duration": 2}},
+            }
         url = self.base_url.rstrip("/") + "/chat/completions"
         try:
             response = httpx.post(
